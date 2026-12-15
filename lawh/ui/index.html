@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>لوح</title>
+<link rel="stylesheet" href="vendor/tabulator/tabulator_simple.min.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- ============================== connect ============================== -->
+<main id="connect-view" class="connect-view">
+  <div class="connect-wrap">
+    <header class="brand-lg">
+      <img src="assets/icon.svg" alt="" width="52" height="52">
+      <div>
+        <h1>لوح</h1>
+        <p>إدارة قواعد بيانات MySQL بسهولة</p>
+      </div>
+    </header>
+
+    <div class="connect-grid">
+      <form id="connect-form" class="card" autocomplete="off" novalidate>
+        <div class="card-head">
+          <h2 id="form-title">اتصال جديد</h2>
+          <button type="button" id="btn-new-conn" class="link" hidden>اتصال جديد</button>
+        </div>
+        <div class="field">
+          <label for="f-name">اسم الاتصال</label>
+          <input id="f-name" placeholder="مثلاً: خادم الشركة">
+        </div>
+        <div class="row">
+          <div class="field grow">
+            <label for="f-host">عنوان الخادم</label>
+            <input id="f-host" dir="ltr" value="localhost" spellcheck="false">
+          </div>
+          <div class="field port">
+            <label for="f-port">المنفذ</label>
+            <input id="f-port" dir="ltr" inputmode="numeric" value="3306">
+          </div>
+        </div>
+        <div class="field">
+          <label for="f-user">اسم المستخدم</label>
+          <input id="f-user" dir="ltr" value="root" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="f-pass">كلمة المرور</label>
+          <div class="with-btn">
+            <input id="f-pass" type="password" dir="ltr">
+            <button type="button" id="btn-eye" class="icon-btn" aria-label="إظهار كلمة المرور" data-icon="eye"></button>
+          </div>
+          <small id="pass-hint" class="hint" hidden>كلمة المرور محفوظة. اتركها فارغة لاستخدامها.</small>
+        </div>
+        <label class="check"><input type="checkbox" id="f-ssl"> <span>اتصال مشفّر (SSL)</span></label>
+        <label class="check"><input type="checkbox" id="f-remember" checked> <span>تذكّر هذا الاتصال</span></label>
+        <div class="actions">
+          <button type="button" id="btn-test" class="btn">اختبار الاتصال</button>
+          <button type="submit" id="btn-connect" class="btn primary">اتصال</button>
+        </div>
+        <p id="connect-status" class="status" role="status"></p>
+      </form>
+
+      <section class="card saved">
+        <h2>اتصالات محفوظة</h2>
+        <ul id="saved-list" class="saved-list"></ul>
+        <p id="saved-empty" class="muted">لا توجد اتصالات محفوظة بعد. عند الاتصال مع تفعيل «تذكّر هذا الاتصال» سيظهر هنا.</p>
+      </section>
+    </div>
+    <p class="footnote muted">يعمل مع MySQL و MariaDB · <span id="app-version"></span></p>
+  </div>
+</main>
+
+<!-- ============================== app ============================== -->
+<div id="app-view" class="app" hidden>
+  <header class="topbar">
+    <div class="brand-sm"><img src="assets/icon.svg" alt="" width="26" height="26"><b>لوح</b></div>
+    <div class="conn-chip" id="conn-chip">
+      <span class="dot"></span><span id="conn-label"></span>
+      <span id="conn-secure" class="badge" hidden>مشفّر</span>
+    </div>
+    <div class="spacer"></div>
+    <div id="busy" class="busy" hidden><span class="spinner"></span><span id="busy-text">جارٍ العمل…</span></div>
+    <button id="btn-logs" class="btn ghost small" title="فتح مجلد السجلات لإرساله عند الإبلاغ عن مشكلة">السجلات</button>
+    <button id="btn-disconnect" class="btn ghost small" data-icon="logout">قطع الاتصال</button>
+  </header>
+
+  <aside class="sidebar">
+    <div class="side-search">
+      <input id="tree-filter" type="search" placeholder="ابحث عن جدول…" aria-label="ابحث عن جدول">
+    </div>
+    <nav id="tree" class="tree" aria-label="قواعد البيانات والجداول"></nav>
+    <div class="side-foot">
+      <button id="btn-sql" class="btn block" data-icon="code">محرر SQL</button>
+    </div>
+  </aside>
+
+  <main class="content">
+    <section id="empty-view" class="empty">
+      <img src="assets/icon.svg" alt="" width="64" height="64">
+      <h2>اختر جدولاً من القائمة</h2>
+      <p class="muted">افتح قاعدة بيانات من القائمة الجانبية، ثم اختر جدولاً لعرض بياناته وتعديلها.</p>
+    </section>
+
+    <section id="table-view" class="table-view" hidden>
+      <div class="view-head">
+        <div class="title">
+          <h2 id="t-name"></h2>
+          <span class="muted" id="t-db"></span>
+          <span id="t-readonly" class="badge warn" hidden data-icon="lock">للقراءة فقط</span>
+        </div>
+        <span class="muted num" id="t-count"></span>
+      </div>
+      <p id="t-readonly-reason" class="banner warn" hidden></p>
+      <div class="toolbar">
+        <div class="search">
+          <span data-icon="search" class="search-ico"></span>
+          <input id="t-search" type="search" placeholder="ابحث في كل الأعمدة…" aria-label="ابحث في كل الأعمدة">
+        </div>
+        <button id="btn-refresh" class="btn small" data-icon="refresh" title="إعادة تحميل البيانات">تحديث</button>
+        <span class="sep"></span>
+        <button id="btn-add" class="btn small" data-icon="plus">إضافة صف</button>
+        <button id="btn-del" class="btn small" data-icon="trash" disabled>حذف المحدد</button>
+        <span class="sep"></span>
+        <button id="btn-import" class="btn small" data-icon="upload">استيراد Excel</button>
+        <button id="btn-export" class="btn small" data-icon="download">تصدير</button>
+        <div class="spacer"></div>
+        <div id="pending" class="pending" hidden>
+          <span id="pending-text" class="num"></span>
+          <button id="btn-discard" class="btn small" data-icon="undo">تراجع</button>
+          <button id="btn-save" class="btn small primary" data-icon="save">حفظ التغييرات</button>
+        </div>
+      </div>
+      <div id="grid-wrap" class="grid-wrap">
+        <div id="grid"></div>
+      </div>
+      <p id="pending-note" class="banner info" hidden>احفظ التغييرات أو تراجع عنها قبل الانتقال إلى صفحة أخرى أو تغيير الترتيب.</p>
+    </section>
+
+    <section id="sql-view" class="sql-view" hidden>
+      <div class="view-head">
+        <div class="title"><h2>محرر SQL</h2></div>
+        <label class="db-pick">قاعدة البيانات:
+          <select id="sql-db"></select>
+        </label>
+      </div>
+      <textarea id="sql-text" dir="ltr" spellcheck="false" placeholder="SELECT * FROM table_name;"></textarea>
+      <div class="toolbar">
+        <button id="btn-run" class="btn primary small" data-icon="play">تشغيل</button>
+        <span class="muted small-text">Ctrl + Enter للتشغيل · يمكن كتابة أكثر من أمر بينها ;</span>
+      </div>
+      <div id="sql-results" class="sql-results"></div>
+    </section>
+  </main>
+</div>
+
+<!-- ============================== dialogs ============================== -->
+<dialog id="dlg-confirm" class="dlg">
+  <form method="dialog">
+    <h3 id="confirm-title"></h3>
+    <div id="confirm-body"></div>
+    <div class="actions">
+      <button value="cancel" class="btn" id="confirm-cancel">إلغاء</button>
+      <button value="ok" class="btn primary" id="confirm-ok">متابعة</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-error" class="dlg">
+  <form method="dialog">
+    <h3 class="err-title" data-icon="alert">تعذّر إتمام العملية</h3>
+    <p id="error-message" class="err-msg"></p>
+    <details id="error-details-box">
+      <summary>تفاصيل</summary>
+      <pre id="error-details" dir="ltr"></pre>
+      <button type="button" class="link" id="btn-copy-details">نسخ التفاصيل</button>
+    </details>
+    <div class="actions"><button value="ok" class="btn primary" autofocus>حسناً</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-import" class="dlg wide">
+  <form method="dialog" id="import-form">
+    <h3>استيراد من Excel</h3>
+    <div class="file-line">
+      <span data-icon="file"></span><b id="imp-file"></b>
+      <label>الورقة: <select id="imp-sheet"></select></label>
+      <span class="muted num" id="imp-rows"></span>
+    </div>
+    <fieldset class="modes">
+      <legend>أين توضع البيانات؟</legend>
+      <label class="check"><input type="radio" name="imp-mode" value="append" id="imp-append"> <span>إضافة الصفوف إلى الجدول <b id="imp-target"></b></span></label>
+      <label class="check"><input type="radio" name="imp-mode" value="new_table" id="imp-new"> <span>إنشاء جدول جديد باسم</span>
+        <input id="imp-new-name" dir="auto" class="inline"></label>
+    </fieldset>
+    <div class="map-wrap">
+      <table class="map">
+        <thead><tr><th>عمود الملف</th><th>مثال</th><th id="imp-target-head">العمود في الجدول</th></tr></thead>
+        <tbody id="imp-map"></tbody>
+      </table>
+    </div>
+    <label class="check" id="imp-id-line"><input type="checkbox" id="imp-add-id" checked> <span>إضافة عمود رقم تلقائي (id) كمفتاح أساسي، حتى يمكن تعديل الجدول لاحقاً</span></label>
+    <p class="hint">الخلايا الفارغة تُحفظ فارغة (NULL). إذا فشل أي صف لن يُضاف أي شيء.</p>
+    <div class="progress" id="imp-progress" hidden><div class="bar"><span></span></div><span class="num"></span></div>
+    <div class="actions">
+      <button value="cancel" class="btn" id="imp-cancel">إلغاء</button>
+      <button type="button" class="btn primary" id="imp-run">استيراد</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-export" class="dlg">
+  <form method="dialog">
+    <h3>تصدير <span id="exp-table"></span></h3>
+    <fieldset>
+      <legend>الصيغة</legend>
+      <label class="check"><input type="radio" name="exp-fmt" value="xlsx" checked> <span>Excel (‎.xlsx)</span></label>
+      <label class="check"><input type="radio" name="exp-fmt" value="csv"> <span>CSV (‎.csv) — للجداول الكبيرة جداً</span></label>
+    </fieldset>
+    <fieldset>
+      <legend>الصفوف</legend>
+      <label class="check"><input type="radio" name="exp-scope" value="all" checked> <span>الجدول كاملاً</span></label>
+      <label class="check"><input type="radio" name="exp-scope" value="filtered" id="exp-filtered"> <span>نتيجة البحث والتصفية الحالية <span class="muted num" id="exp-filtered-count"></span></span></label>
+    </fieldset>
+    <div class="progress" id="exp-progress" hidden><div class="bar"><span></span></div><span class="num"></span></div>
+    <div class="actions">
+      <button value="cancel" class="btn" id="exp-cancel">إلغاء</button>
+      <button type="button" class="btn primary" id="exp-run">اختيار مكان الحفظ والتصدير</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="vendor/tabulator/tabulator.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

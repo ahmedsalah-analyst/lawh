@@ -14,13 +14,20 @@ dependencies = [
     "cryptography>=42",  # MySQL 8 caching_sha2_password over non-TLS connections
     "keyring>=25",
     "openpyxl>=3.1",
+    "pywebview>=6.1",
 ]
+
+[project.gui-scripts]
+lawh = "lawh.app.main:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
 [tool.setuptools.packages.find]
 include = ["lawh*"]
+
+[tool.setuptools.package-data]
+lawh = ["ui/*.html", "ui/*.css", "ui/*.js", "ui/assets/*", "ui/vendor/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

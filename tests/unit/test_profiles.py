@@ -1,38 +1,8 @@
 import json
 
-import keyring
 import pytest
-from keyring.backend import KeyringBackend
-from keyring.errors import PasswordDeleteError
 
 from lawh.profiles import Profile, ProfileStore
-
-
-class MemoryKeyring(KeyringBackend):
-    priority = 1
-
-    def __init__(self):
-        self.data = {}
-
-    def get_password(self, service, username):
-        return self.data.get((service, username))
-
-    def set_password(self, service, username, password):
-        self.data[(service, username)] = password
-
-    def delete_password(self, service, username):
-        if (service, username) not in self.data:
-            raise PasswordDeleteError()
-        del self.data[(service, username)]
-
-
-@pytest.fixture
-def kr():
-    previous = keyring.get_keyring()
-    mem = MemoryKeyring()
-    keyring.set_keyring(mem)
-    yield mem
-    keyring.set_keyring(previous)
 
 
 @pytest.fixture
