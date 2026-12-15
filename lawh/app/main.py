@@ -29,6 +29,9 @@ def _confirm_discard() -> bool:
 
 
 def main() -> None:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
+        from .selftest import run
+        sys.exit(run(sys.argv[2]))
     setup_logging()
     log.info("starting Lawh %s (python %s)", __version__, sys.version.split()[0])
     try:
