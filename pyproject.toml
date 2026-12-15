@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lawh"
+version = "1.0.0.dev0"
+description = "مدير قواعد بيانات MySQL بواجهة عربية لمستخدمين غير تقنيين"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = [
+    "PyMySQL>=1.1,<2",
+    "cryptography>=42",  # MySQL 8 caching_sha2_password over non-TLS connections
+    "keyring>=25",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["lawh*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = ["integration: needs a throwaway MySQL server (started automatically)"]
+addopts = "-ra"
