@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Build outputs
+build/
+dist/
+output/
+*.spec.bak
+
+# Large binaries: archived outside the repo
+*.exe
+*.msi
+*.zip
+
+# Local / editor
+.vscode/
+.idea/
+*.log
+Thumbs.db
+desktop.ini
