@@ -13,6 +13,7 @@ dependencies = [
     "PyMySQL>=1.1,<2",
     "cryptography>=42",  # MySQL 8 caching_sha2_password over non-TLS connections
     "keyring>=25",
+    "openpyxl>=3.1",
 ]
 
 [project.optional-dependencies]

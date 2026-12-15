@@ -13,7 +13,7 @@ import logging
 import ssl as ssl_module
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterator
 
 import pymysql
@@ -146,11 +146,15 @@ class Session:
                     conn.rollback()
                 except Exception:
                     pass
-                if isinstance(exc, Exception):
+                if isinstance(exc, Exception) and not isinstance(exc, LawhError):
                     raise translate(exc) from exc
                 raise
 
     # ---- public helpers
+    def clone(self) -> "Session":
+        """A second connection for long imports/exports, so browsing is not blocked meanwhile."""
+        return Session(replace(self.config, database=self.database)).connect()
+
     def use_database(self, name: str) -> None:
         with self.cursor():
             self._conn.select_db(name)  # type: ignore[union-attr]

@@ -8,6 +8,7 @@ only ``code`` is.
 
 from __future__ import annotations
 
+import socket
 from dataclasses import dataclass
 
 import pymysql
@@ -109,6 +110,14 @@ def translate(exc: BaseException) -> LawhError:
         return LawhError(message, details, code)
     if isinstance(exc, RuntimeError) and "cryptography" in str(exc):
         return LawhError(MESSAGES[2061], str(exc))
-    if isinstance(exc, (OSError, TimeoutError)):
-        return LawhError(MESSAGES[2003], f"{type(exc).__name__}: {exc}", 2003)
-    return LawhError("حدث خطأ غير متوقع.", f"{type(exc).__name__}: {exc}")
+    details = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror)):
+        return LawhError(MESSAGES[2003], details, 2003)
+    if isinstance(exc, PermissionError):
+        return LawhError("الملف مفتوح في برنامج آخر (مثل Excel) أو لا تملك صلاحية عليه. "
+                         "أغلقه ثم حاول مرة أخرى.", details)
+    if isinstance(exc, FileNotFoundError):
+        return LawhError("الملف غير موجود. ربما نُقل أو حُذف.", details)
+    if isinstance(exc, OSError):
+        return LawhError("تعذّر قراءة الملف أو الكتابة فيه.", details)
+    return LawhError("حدث خطأ غير متوقع.", details)
