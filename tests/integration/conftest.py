@@ -72,7 +72,10 @@ def mysql_server(tmp_path_factory):
         proc.wait(timeout=60)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait(timeout=30)
     log.close()
+    # the data directory is ~180 MB per run and pytest keeps the last 3 runs; server.log stays for debugging
+    shutil.rmtree(datadir, ignore_errors=True)
 
 
 @pytest.fixture

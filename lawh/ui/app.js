@@ -28,7 +28,6 @@
     table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M15 10v10"/>',
     view: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     chev: '<path d="M15 6l-6 6 6 6"/>',
-    x: '<path d="M6 6l12 12M18 6L6 18"/>',
   };
   const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
   function decorateIcons(root = document) {
@@ -115,7 +114,7 @@
 
   // ------------------------------------------------------------------ state
   const S = {
-    profiles: [], profileId: null, label: "", dbs: [],
+    profiles: [], profileId: null, dbs: [],
     table: null, grid: null, search: "", total: 0,
     pending: { updates: new Map(), inserts: new Set(), deletes: new Map() },
     newCounter: 0, imp: null,
@@ -207,7 +206,6 @@
   }
 
   function enterApp(r) {
-    S.label = r.label;
     S.profileId = r.profile_id;
     S.dbs = r.databases;
     $("#conn-label").textContent = r.label;
@@ -329,7 +327,6 @@
     $("#grid-wrap").classList.toggle("locked", n > 0);
     $("#pending-note").hidden = n === 0;
     $("#t-search").disabled = n > 0;
-    $("#btn-refresh").disabled = false;
     call("set_unsaved", n).catch(() => {});
   }
   async function confirmLoseChanges() {

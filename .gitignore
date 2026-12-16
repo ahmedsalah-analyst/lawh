@@ -8,8 +8,6 @@ venv/
 # Build outputs
 build/
 dist/
-output/
-*.spec.bak
 
 # Large binaries: archived outside the repo
 *.exe
