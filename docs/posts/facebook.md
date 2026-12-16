@@ -1,4 +1,4 @@
-<!-- منشور لمجموعات المطورين على Facebook. استبدل [رابط التحميل] قبل النشر، وأرفق صور docs/images -->
+<!-- منشور لمجموعات المطورين على Facebook. أرفق صور docs/images -->
 
 السلام عليكم يا جماعة 👋
 
@@ -17,7 +17,7 @@
 معمول بـ Python، والواجهة HTML و CSS و JavaScript جوه pywebview.
 مجاني ومفتوح المصدر (GPLv3)، والكود جاي مع البرنامج.
 
-التحميل: [رابط التحميل]
+التحميل: https://github.com/ahmedsalah-analyst/lawh/releases/download/v1.0.0/Lawh-Setup-1.0.0.exe
 (ويندوز ممكن يقولك «Windows protected your PC» لأن البرنامج مش موقّع، دوس More info وبعدين Run anyway)
 
 اللي هيجربه يقولي:
