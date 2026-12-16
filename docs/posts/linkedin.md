@@ -21,7 +21,7 @@
 أكبر درس: كتابة الاختبارات لكل خطأ وجدته في النسخة القديمة قبل إصلاحه جعلت إعادة البناء آمنة.
 
 البرنامج مجاني ومفتوح المصدر (GPLv3)، والكود المصدري مرفق مع المُثبّت.
-التحميل: https://github.com/ahmedsalah-analyst/lawh/releases/download/v1.0.0/Lawh-Setup-1.0.0.exe
+التحميل: https://github.com/ahmedsalah-analyst/lawh/releases/tag/v1.0.0
 
 يسعدني أن أسمع رأيك، خصوصاً إذا جربته على بيانات عمل حقيقية.
 
