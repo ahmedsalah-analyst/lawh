@@ -65,6 +65,17 @@ class SmokeApi(Api):
     def pick_save_file(self, name, fmt):
         return {"ok": True, "data": str(EXPORT)}
 
+    closed = []
+
+    def finish_close(self):  # record instead of closing the test window
+        self.closed.append(True)
+        return {"ok": True, "data": None}
+
+    def pick_backup_open(self, db=None):
+        from lawh import backup_paths
+        files = sorted(backup_paths.backup_root().rglob("*.sql"), key=lambda f: f.stat().st_mtime)
+        return {"ok": True, "data": str(files[-1]) if files else None}
+
 api = SmokeApi()
 window = webview.create_window("لوح", url=str(UI_DIR / "index.html"), js_api=api, width=1280, height=800, x=40, y=40,
                                min_size=(960, 600), background_color="#F6F8F8", on_top=True, text_select=True)
@@ -185,6 +196,138 @@ def drive():
         js("document.querySelector('#error-details-box').open = true")
         shot("10_error")
         js("document.querySelector('#dlg-error').close()")
+        # ---- database ⋮ menu: backup, restore, info, export
+        js("document.querySelector('#dlg-error').open && document.querySelector('#dlg-error').close()")
+        shot("13_tree_dots")
+        js("document.querySelector('#tree .db-more[data-db=\"shop\"]').click()")
+        wait_for("!document.querySelector('#db-menu').hidden")
+        shot("14_menu")
+        js("document.querySelector('#db-menu [data-act=backup]').click()")
+        wait_for("document.querySelector('#dlg-backup').open")
+        shot("15_backup_dialog")
+        js("document.querySelector('#bk-run').click()")
+        wait_for("!document.querySelector('#bk-done').hidden", 30)
+        results["backup_path"] = js("document.querySelector('#bk-done-path').textContent.replace(/[\\u2068\\u2069]/g, '')")
+        results["backup_facts"] = js("document.querySelector('#bk-facts').textContent")
+        results["backup_exists"] = Path(results["backup_path"] or "x").exists()
+        shot("16_backup_done")
+        js("document.querySelector('#bk-close').click()")
+        time.sleep(0.4)
+        js("document.querySelector('#tree .db-more[data-db=\"shop\"]').click()")
+        js("document.querySelector('#db-menu [data-act=restore]').click()")
+        wait_for("document.querySelector('#dlg-restore').open")
+        shot("17_restore_dialog")
+        js("document.querySelector('#rs-pick').click()")
+        wait_for("!document.querySelector('#rs-file').hidden", 15)
+        results["restore_suggested"] = js("document.querySelector('#rs-new').value")
+        results["restore_status"] = js("document.querySelector('#rs-status').textContent")
+        shot("18_restore_ready")
+        js("document.querySelector('#rs-run').click()")
+        wait_for("!document.querySelector('#rs-done').hidden", 30)
+        results["restore_facts"] = js("document.querySelector('#rs-facts').textContent")
+        shot("19_restore_done")
+        js("document.querySelector('#rs-open-db').click()")
+        time.sleep(0.8)
+        results["restored_in_tree"] = js("!!document.querySelector('#tree details[data-db=\"shop_restored\"]')")
+        cur.execute("SELECT COUNT(*) FROM shop_restored.customers")
+        results["restored_customers"] = cur.fetchone()[0]
+        shot("20_restored_tree")
+        # same name again -> refused, nothing overwritten
+        js("document.querySelector('#tree .db-more[data-db=\"shop\"]').click()")
+        js("document.querySelector('#db-menu [data-act=restore]').click()")
+        wait_for("document.querySelector('#dlg-restore').open")
+        js("document.querySelector('#rs-pick').click()")
+        wait_for("!document.querySelector('#rs-file').hidden", 15)
+        results["restore_suggested_2"] = js("document.querySelector('#rs-new').value")
+        js("const n=document.querySelector('#rs-new'); n.value='shop'; n.dispatchEvent(new Event('input'));")
+        js("document.querySelector('#rs-run').click()")
+        wait_for("document.querySelector('#dlg-error').open", 15)
+        results["restore_exists_error"] = js("document.querySelector('#error-message').textContent")
+        shot("21_restore_name_taken")
+        js("document.querySelector('#dlg-error').close(); document.querySelector('#dlg-restore').close();")
+        # info + exact count
+        js("document.querySelector('#tree .db-more[data-db=\"shop\"]').click()")
+        js("document.querySelector('#db-menu [data-act=info]').click()")
+        wait_for("document.querySelector('#dlg-info').open")
+        shot("22_info")
+        js("document.querySelector('#info-count').click()")
+        wait_for("document.querySelector('#info-hint').textContent.includes('دقيقة')", 15)
+        results["info_rows"] = js("Array.from(document.querySelectorAll('#info-rows tr')).map(r=>r.textContent.replace(/\s+/g,' ').trim()).join(' | ')")
+        shot("23_info_exact")
+        js("document.querySelector('#dlg-info').close()")
+        # export every table
+        EXPORT.unlink(missing_ok=True)
+        js("document.querySelector('#tree .db-more[data-db=\"shop\"]').click()")
+        js("document.querySelector('#db-menu [data-act=export]').click()")
+        wait_for("!document.querySelector('#dlg-job').open && document.querySelectorAll('.toast').length > 0", 30)
+        time.sleep(0.5)
+        from openpyxl import load_workbook
+        results["export_db_sheets"] = load_workbook(EXPORT).sheetnames if EXPORT.exists() else None
+        # right-click menu
+        js("""const s=document.querySelector('#tree details[data-db="hr"] > summary'); const r=s.getBoundingClientRect();
+              s.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:r.right-30,clientY:r.top+10}));""")
+        wait_for("!document.querySelector('#db-menu').hidden")
+        results["context_menu_db"] = js("document.querySelector('#db-menu-name').textContent")
+        shot("24_context_menu")
+        js("document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))")
+        time.sleep(0.3)
+        results["menu_closed_by_esc"] = js("document.querySelector('#db-menu').hidden")
+        # ---- م2: backups view, backup all, settings, close-time automatic backup
+        js("document.querySelector('#btn-backups').click()")
+        wait_for("!document.querySelector('#backups-view').hidden && document.querySelectorAll('#bv-rows tr').length > 0")
+        time.sleep(0.4)
+        results["history_rows_before"] = js("document.querySelectorAll('#bv-rows [data-bv=restore]').length")
+        js("document.querySelector('#bv-all').click()")
+        wait_for("document.querySelector('#dlg-backup-all').open")
+        results["backup_all_dbs"] = js("Array.from(document.querySelectorAll('#ba-dbs input')).map(x=>x.value).join(',')")
+        shot("25_backup_all")
+        js("document.querySelector('#ba-run').click()")
+        wait_for("!document.querySelector('#ba-done').hidden", 40)
+        results["backup_all_title"] = js("document.querySelector('#ba-done-title').textContent")
+        results["backup_all_folder"] = js("document.querySelector('#ba-done-folder').textContent.replace(/[\\u2068\\u2069]/g, '')")
+        shot("26_backup_all_done")
+        js("document.querySelector('#ba-close').click()")
+        wait_for("document.querySelectorAll('#bv-rows [data-bv=restore]').length > %d" % results["history_rows_before"], 10)
+        results["history_kinds"] = js("Array.from(document.querySelectorAll('#bv-rows tr')).map(r=>r.children[2].textContent).join(',')")
+        shot("27_backups_view")
+        # filter by database
+        js("const s=document.querySelector('#bv-db'); s.value='shop'; s.dispatchEvent(new Event('change'));")
+        time.sleep(0.8)
+        results["history_shop_only"] = js("Array.from(document.querySelectorAll('#bv-rows tr')).every(r=>r.children[0].textContent==='shop')")
+        js("const s=document.querySelector('#bv-db'); s.value=''; s.dispatchEvent(new Event('change'));")
+        # settings (the smoke connection is not saved, so pretend it is for the automatic part)
+        api._profile_id = "smoke-profile"
+        cur.execute("CREATE DATABASE sales CHARACTER SET utf8mb4")
+        cur.execute("CREATE TABLE sales.invoices (id INT PRIMARY KEY, total DECIMAL(10,2), note VARCHAR(100))")
+        cur.executemany("INSERT INTO sales.invoices VALUES (%s,%s,%s)", [(i, i * 1.5, f"فاتورة {i}") for i in range(1, 3001)])
+        js("window.__refresh = true")
+        js("document.querySelector('#tree .db-more[data-db=\"shop\"]').click()")
+        js("document.querySelector('#db-menu [data-act=refresh]').click()")
+        time.sleep(1.0)
+        js("document.querySelector('#bv-settings').click()")
+        wait_for("document.querySelector('#dlg-backup-settings').open")
+        time.sleep(0.3)
+        js("""const c=document.querySelector('#set-dbs input[value="sales"]'); if (c) c.checked = true;
+              document.querySelector('#set-keep').value = 3;""")
+        results["settings_has_sales"] = js("!!document.querySelector('#set-dbs input[value=\"sales\"]')")
+        shot("28_settings")
+        js("document.querySelector('#set-save').click()")
+        wait_for("!document.querySelector('#dlg-backup-settings').open", 10)
+        time.sleep(0.6)
+        results["auto_banner"] = js("document.querySelector('#bv-auto').textContent")
+        results["due_now"] = api.due_backups()
+        # the window's X: Python sends close_backup, the page backs up and then calls finish_close
+        api._emit("close_backup", {"dbs": results["due_now"]})
+        wait_for("document.querySelector('#dlg-closing').open", 10)
+        shot("29_closing_backup")
+        end = time.time() + 30
+        while time.time() < end and not api.closed:
+            time.sleep(0.2)
+        results["close_finished"] = bool(api.closed)
+        from lawh import backup_paths
+        results["sales_auto_backups"] = [b.kind for b in backup_paths.list_backups(api._label, "sales")]
+        results["due_after_close"] = api.due_backups()
+        js("document.querySelector('#dlg-closing').open && document.querySelector('#dlg-closing').close()")
         results["js_errors"] = (HERE / "lawh_home" / "logs" / "lawh.log").read_text(encoding="utf-8").count("ui error")
     except Exception:
         import traceback; results["driver_error"] = traceback.format_exc()

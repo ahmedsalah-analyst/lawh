@@ -81,6 +81,7 @@
     </div>
     <div class="spacer"></div>
     <div id="busy" class="busy" hidden><span class="spinner"></span><span id="busy-text">جارٍ العمل…</span></div>
+    <div id="auto-chip" class="busy" hidden title="نسخة احتياطية تلقائية تعمل في الخلفية"><span class="spinner"></span><span id="auto-text"></span></div>
     <button id="btn-logs" class="btn ghost small" title="فتح مجلد السجلات لإرساله عند الإبلاغ عن مشكلة">السجلات</button>
     <button id="btn-disconnect" class="btn ghost small" data-icon="logout">قطع الاتصال</button>
   </header>
@@ -88,9 +89,11 @@
   <aside class="sidebar">
     <div class="side-search">
       <input id="tree-filter" type="search" placeholder="ابحث عن جدول…" aria-label="ابحث عن جدول">
+      <button id="btn-backup-all" class="icon-btn" type="button" title="نسخة احتياطية لكل القواعد" aria-label="نسخة احتياطية لكل القواعد" data-icon="archive"></button>
     </div>
     <nav id="tree" class="tree" aria-label="قواعد البيانات والجداول"></nav>
     <div class="side-foot">
+      <button id="btn-backups" class="btn block" data-icon="restore">النسخ الاحتياطية</button>
       <button id="btn-sql" class="btn block" data-icon="code">محرر SQL</button>
     </div>
   </aside>
@@ -150,6 +153,29 @@
         <span class="muted small-text">Ctrl + Enter للتشغيل · يمكن كتابة أكثر من أمر بينها ;</span>
       </div>
       <div id="sql-results" class="sql-results"></div>
+    </section>
+
+    <section id="backups-view" class="sql-view" hidden>
+      <div class="view-head">
+        <div class="title"><h2>النسخ الاحتياطية</h2><span class="muted" id="bv-conn"></span></div>
+        <label class="db-pick">القاعدة:
+          <select id="bv-db"></select>
+        </label>
+      </div>
+      <div class="toolbar">
+        <button id="bv-all" class="btn small primary" data-icon="archive">نسخة لكل القواعد…</button>
+        <button id="bv-restore-file" class="btn small" data-icon="file">استرجاع من ملف آخر…</button>
+        <button id="bv-folder" class="btn small" data-icon="folder">افتح الفولدر</button>
+        <button id="bv-settings" class="btn small" data-icon="gear">الإعدادات</button>
+      </div>
+      <p class="banner info" id="bv-auto"></p>
+      <div class="map-wrap bv-list">
+        <table class="map">
+          <thead><tr><th>القاعدة</th><th class="num">التاريخ</th><th>النوع</th><th class="num">الحجم</th><th>الحالة</th><th></th></tr></thead>
+          <tbody id="bv-rows"></tbody>
+        </table>
+      </div>
+      <p class="hint" id="bv-hint"></p>
     </section>
   </main>
 </div>
@@ -226,6 +252,191 @@
     <div class="actions">
       <button value="cancel" class="btn" id="exp-cancel">إلغاء</button>
       <button type="button" class="btn primary" id="exp-run">اختيار مكان الحفظ والتصدير</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="db-menu" class="menu" role="menu" aria-labelledby="db-menu-name" hidden>
+  <div class="menu-head" id="db-menu-name"></div>
+  <button type="button" role="menuitem" data-act="backup" data-icon="archive">نسخة احتياطية…</button>
+  <button type="button" role="menuitem" data-act="restore" data-icon="restore">استرجاع من نسخة…</button>
+  <button type="button" role="menuitem" data-act="history" data-icon="clock">سجل نسخ هذه القاعدة</button>
+  <hr>
+  <button type="button" role="menuitem" data-act="export" data-icon="download">تصدير كل الجداول إلى Excel…</button>
+  <button type="button" role="menuitem" data-act="import" data-icon="upload">استيراد Excel إلى هذه القاعدة…</button>
+  <hr>
+  <button type="button" role="menuitem" data-act="info" data-icon="info">معلومات القاعدة</button>
+  <button type="button" role="menuitem" data-act="sql" data-icon="code">فتح محرر SQL عليها</button>
+  <button type="button" role="menuitem" data-act="refresh" data-icon="refresh">تحديث قائمة الجداول</button>
+  <button type="button" role="menuitem" data-act="copy" data-icon="copy">نسخ الاسم</button>
+</div>
+
+<dialog id="dlg-backup" class="dlg">
+  <form method="dialog">
+    <h3 data-icon="archive"><span>نسخة احتياطية من «<bdi id="bk-db"></bdi>»</span></h3>
+    <div id="bk-setup" class="done-box">
+      <p class="lead">يُحفظ في ملف <bdi dir="ltr">.sql</bdi> واحد: كل الجداول ببياناتها، والربط بينها (المفاتيح الأساسية والخارجية والفهارس)،
+        والعروض (Views)، والـ Triggers، والإجراءات المخزّنة والدوال والأحداث المجدولة إن سمحت صلاحياتك.
+        النسخ يقرأ فقط، ولا يغيّر شيئاً في قاعدة البيانات.</p>
+      <div class="path-box">
+        <span class="label">مكان الحفظ</span>
+        <bdi dir="ltr" id="bk-path"></bdi>
+        <button type="button" class="link" id="bk-change">حفظ في مكان آخر…</button>
+      </div>
+    </div>
+    <div id="bk-running" hidden>
+      <div class="progress"><div class="bar"><span></span></div></div>
+      <p class="job-text" id="bk-text"></p>
+    </div>
+    <div id="bk-done" class="done-box" hidden>
+      <p class="ok-title" data-icon="check">اكتملت النسخة الاحتياطية</p>
+      <div class="path-box"><span class="label">الملف</span><bdi dir="ltr" id="bk-done-path"></bdi></div>
+      <div class="facts" id="bk-facts"></div>
+      <div class="banner warn" id="bk-notes" hidden></div>
+    </div>
+    <div class="actions">
+      <button value="cancel" class="btn" id="bk-close">إلغاء</button>
+      <button type="button" class="btn" id="bk-stop" hidden>إيقاف</button>
+      <button type="button" class="btn" id="bk-open" data-icon="folder" hidden>افتح الفولدر</button>
+      <button type="button" class="btn primary" id="bk-run">ابدأ النسخ</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-restore" class="dlg">
+  <form method="dialog">
+    <h3 data-icon="restore">استرجاع من نسخة احتياطية</h3>
+    <p class="lead" id="rs-lead">الاسترجاع يُرجع الجداول والبيانات كما كانت وقت عمل النسخة، في <b>قاعدة بيانات جديدة</b> باسم تختاره.
+      لا تُمسّ أي قاعدة موجودة، ولا يُكتب فوق أي شيء.</p>
+    <div id="rs-file" class="done-box" hidden>
+      <div class="file-line"><span data-icon="file"></span><b id="rs-name"></b><span class="muted num" id="rs-size"></span></div>
+      <div class="file-meta" id="rs-meta"></div>
+      <div class="banner" id="rs-status"></div>
+      <label class="check" id="rs-ack-line" hidden><input type="checkbox" id="rs-ack"> <span id="rs-ack-text"></span></label>
+      <div class="name-field">
+        <label for="rs-new">اسم قاعدة البيانات الجديدة</label>
+        <input id="rs-new" autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+    <div id="rs-running" hidden>
+      <div class="progress"><div class="bar"><span></span></div></div>
+      <p class="job-text" id="rs-text"></p>
+    </div>
+    <div id="rs-done" class="done-box" hidden>
+      <p class="ok-title" data-icon="check">اكتمل الاسترجاع</p>
+      <div class="facts" id="rs-facts"></div>
+      <div class="banner info" id="rs-notes" hidden></div>
+    </div>
+    <div class="actions">
+      <button value="cancel" class="btn" id="rs-close">إلغاء</button>
+      <button type="button" class="btn" id="rs-stop" hidden>إيقاف</button>
+      <button type="button" class="btn" id="rs-pick">اختيار ملف النسخة…</button>
+      <button type="button" class="btn" id="rs-open-db" data-icon="db" hidden>افتح القاعدة الجديدة</button>
+      <button type="button" class="btn primary" id="rs-run" hidden>ابدأ الاسترجاع</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-info" class="dlg wide">
+  <form method="dialog">
+    <h3 data-icon="info"><span>معلومات «<bdi id="info-db"></bdi>»</span></h3>
+    <div class="stats" id="info-stats"></div>
+    <div class="map-wrap">
+      <table class="map">
+        <thead><tr><th>الاسم</th><th>النوع</th><th class="num">عدد الصفوف</th><th class="num">الحجم على الخادم</th></tr></thead>
+        <tbody id="info-rows"></tbody>
+      </table>
+    </div>
+    <p class="hint" id="info-hint">عدد الصفوف تقريبي (تقدير سريع من MySQL). اضغط «عُدّ بالضبط» لمعرفة الرقم الدقيق؛ قد يأخذ وقتاً في الجداول الكبيرة.</p>
+    <div class="actions">
+      <button value="cancel" class="btn">إغلاق</button>
+      <button type="button" class="btn" id="info-count" data-icon="refresh">عُدّ بالضبط</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-job" class="dlg">
+  <form method="dialog">
+    <h3 id="job-title"></h3>
+    <div class="progress"><div class="bar"><span></span></div></div>
+    <p class="job-text" id="job-text"></p>
+    <div class="actions"><button type="button" class="btn" id="job-stop">إيقاف</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-backup-all" class="dlg">
+  <form method="dialog">
+    <h3 data-icon="archive">نسخة احتياطية لكل القواعد</h3>
+    <div id="ba-setup" class="done-box">
+      <p class="lead">كل قاعدة في ملف <bdi dir="ltr">.sql</bdi> مستقل، وكلها في فولدر واحد باسم التاريخ والوقت. النسخ يقرأ فقط.</p>
+      <div class="map-wrap ba-list">
+        <label class="check ba-all-line"><input type="checkbox" id="ba-check-all" checked> <b>كل القواعد</b></label>
+        <div id="ba-dbs"></div>
+      </div>
+      <div class="path-box"><span class="label">الفولدر</span><bdi dir="ltr" id="ba-folder"></bdi></div>
+    </div>
+    <div id="ba-running" hidden>
+      <div class="progress"><div class="bar"><span></span></div></div>
+      <p class="job-text" id="ba-text"></p>
+    </div>
+    <div id="ba-done" class="done-box" hidden>
+      <p class="ok-title" data-icon="check" id="ba-done-title">اكتملت النسخة</p>
+      <div class="path-box"><span class="label">الفولدر</span><bdi dir="ltr" id="ba-done-folder"></bdi></div>
+      <div class="facts" id="ba-facts"></div>
+      <div class="banner danger" id="ba-failed" hidden></div>
+      <div class="banner warn" id="ba-notes" hidden></div>
+    </div>
+    <div class="actions">
+      <button value="cancel" class="btn" id="ba-close">إلغاء</button>
+      <button type="button" class="btn" id="ba-stop" hidden>إيقاف</button>
+      <button type="button" class="btn" id="ba-open" data-icon="folder" hidden>افتح الفولدر</button>
+      <button type="button" class="btn primary" id="ba-run">ابدأ النسخ</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-backup-settings" class="dlg">
+  <form method="dialog">
+    <h3 data-icon="gear">إعدادات النسخ الاحتياطية</h3>
+    <fieldset>
+      <legend>مكان حفظ النسخ</legend>
+      <div class="path-box"><bdi dir="ltr" id="set-folder"></bdi></div>
+      <div class="actions start">
+        <button type="button" class="btn small" id="set-folder-pick" data-icon="folder">تغيير…</button>
+        <button type="button" class="btn small" id="set-folder-default">المكان الافتراضي</button>
+      </div>
+      <p class="hint">عند تغيير المكان تبقى النسخ القديمة في مكانها، ولا تظهر في السجل إلا إذا نقلتها بنفسك.</p>
+    </fieldset>
+    <fieldset id="set-auto-box">
+      <legend>النسخ التلقائية لهذا الاتصال <bdi id="set-conn"></bdi></legend>
+      <p class="banner warn" id="set-auto-off" hidden>احفظ هذا الاتصال أولاً (علّم «تذكّر هذا الاتصال» عند الاتصال) لتفعيل النسخ التلقائية.</p>
+      <div class="map-wrap set-dbs" id="set-dbs"></div>
+      <div class="row">
+        <label class="check"><input type="radio" name="set-every" value="daily" checked> <span>كل يوم</span></label>
+        <label class="check"><input type="radio" name="set-every" value="weekly"> <span>كل أسبوع</span></label>
+      </div>
+      <p class="banner info">تعمل النسخ التلقائية فقط أثناء فتح لوح والاتصال بهذا الخادم: عند إغلاق البرنامج تُعمل نسخة إن لم تكن قد عُملت
+        اليوم (أو هذا الأسبوع). وإذا تخطّيتها أو تعذّرت، تُعمل بعد الاتصال التالي مباشرة.</p>
+      <label class="check">الاحتفاظ بآخر <input type="number" id="set-keep" min="1" max="999" class="keep-input"> نسخ تلقائية لكل قاعدة
+        <span class="muted">(الأقدم يُحذف تلقائياً، والنسخ اليدوية لا تُحذف أبداً)</span></label>
+    </fieldset>
+    <div class="actions">
+      <button value="cancel" class="btn">إلغاء</button>
+      <button type="button" class="btn primary" id="set-save">حفظ</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-closing" class="dlg">
+  <form method="dialog">
+    <h3 data-icon="archive">نسخة احتياطية قبل الإغلاق</h3>
+    <p class="lead" id="cl-lead"></p>
+    <div class="progress"><div class="bar"><span></span></div></div>
+    <p class="job-text" id="cl-text"></p>
+    <div class="banner danger" id="cl-failed" hidden></div>
+    <div class="actions">
+      <button type="button" class="btn" id="cl-skip">تخطَّ هذه المرة وأغلق</button>
+      <button type="button" class="btn primary" id="cl-close" hidden>إغلاق البرنامج</button>
     </div>
   </form>
 </dialog>

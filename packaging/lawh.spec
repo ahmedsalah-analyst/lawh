@@ -8,7 +8,9 @@ a = Analysis(  # noqa: F821
     pathex=[str(ROOT)],
     datas=[(str(ROOT / "lawh" / "ui"), "lawh/ui")],
     hiddenimports=["keyring.backends.Windows"],
-    excludes=["tkinter", "_tkinter", "test", "pytest", "_pytest", "setuptools", "pip", "PyInstaller", "pydoc_data"],
+    # PIL: only tools/smoke_ui.py uses it (screenshots); pywebview would otherwise pull it in (+10 MB)
+    excludes=["tkinter", "_tkinter", "test", "pytest", "_pytest", "setuptools", "pip", "PyInstaller", "pydoc_data",
+              "PIL"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)  # noqa: F821

@@ -59,8 +59,14 @@ def _plain(v: Any) -> Any:
     return v
 
 
+_EXCEL_LAST = dt.datetime(9999, 12, 31, 23, 59, 59)
+
+
 def _xlsx_cell(ws, v: Any):
     v = _plain(v)
+    if isinstance(v, dt.date) and (v.year < 1900 or (isinstance(v, dt.datetime) and v >= _EXCEL_LAST)):
+        # Excel cannot store dates before 1900 or at the very end of 9999: keep them as text, nothing is lost
+        v = v.isoformat(sep=" ") if isinstance(v, dt.datetime) else v.isoformat()
     if isinstance(v, str):
         v = _ILLEGAL_XML.sub("", v)
         cell = WriteOnlyCell(ws, value=v)
@@ -155,3 +161,96 @@ def export_table(session: Session, table: TableInfo, path: str | Path, *,
         raise
     log.info("export fmt=%s scope=%s rows=%d", fmt, scope, done)
     return ExportResult(str(target), done)
+
+
+@dataclass
+class DatabaseExportResult:
+    path: str
+    tables: int
+    rows: int
+    sheets: int
+
+
+def _unique_title(name: str, used: set[str], part: int = 1) -> str:
+    """A sheet title (31 chars max) not used yet; part 2+ becomes «name (2)»."""
+    suffix = "" if part == 1 else f" ({part})"
+    base = _sheet_title(name)[: 31 - len(suffix)] + suffix
+    title, n = base, 2
+    while title.lower() in used:
+        extra = f"~{n}"
+        title = _sheet_title(name)[: 31 - len(suffix) - len(extra)] + extra + suffix
+        n += 1
+    used.add(title.lower())
+    return title
+
+
+def export_database(session: Session, db: str, path: str | Path, *,
+                    on_progress: Callable[[str, int, int, int], None] | None = None,
+                    cancel=None) -> DatabaseExportResult:
+    """Every table of ``db`` into one .xlsx, one sheet per table (views are not included).
+    A table longer than one sheet continues on «name (2)», «name (3)», ...
+    Progress: (table, index, count, rows_done)."""
+    from ..db.schema import describe_table, list_tables
+    from .sqldump import Cancelled
+
+    tables = [t.name for t in list_tables(session, db) if not t.is_view]
+    if not tables:
+        raise LawhError(f"لا توجد جداول في «{db}» لتصديرها.")
+    target = Path(path)
+    tmp = target.with_name(target.name + ".part")
+    rows_done = sheets = 0
+    used: set[str] = set()
+    bold = Font(bold=True)
+    try:
+        wb = Workbook(write_only=True)
+        for i, t in enumerate(tables, 1):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            if on_progress:
+                on_progress(t, i, len(tables), rows_done)
+            info = describe_table(session, db, t)
+            cols = ", ".join(quote_ident(c) for c in info.column_names)
+
+            def new_sheet(part: int):
+                ws = wb.create_sheet(_unique_title(t, used, part))
+                ws.sheet_view.rightToLeft = True
+                ws.freeze_panes = "A2"
+                header = []
+                for name in info.column_names:
+                    c = WriteOnlyCell(ws, value=name)
+                    c.font, c.data_type = bold, "s"
+                    header.append(c)
+                ws.append(header)
+                return ws
+
+            part, in_sheet = 1, 0
+            ws = new_sheet(part)
+            sheets += 1
+            with session.cursor(SSCursor) as cur:
+                cur.execute(f"SELECT {cols} FROM {quote_ident(db)}.{quote_ident(t)}")
+                while rows := cur.fetchmany(2000):
+                    if cancel is not None and cancel.is_set():
+                        raise Cancelled()
+                    for row in rows:
+                        if in_sheet >= EXCEL_MAX_ROWS:
+                            part += 1
+                            ws = new_sheet(part)
+                            sheets += 1
+                            in_sheet = 0
+                        ws.append([_xlsx_cell(ws, v) for v in row])
+                        in_sheet += 1
+                    rows_done += len(rows)
+                    if on_progress:
+                        on_progress(t, i, len(tables), rows_done)
+        wb.save(tmp)
+        os.replace(tmp, target)
+    except BaseException as exc:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if isinstance(exc, Exception) and not isinstance(exc, LawhError):
+            raise translate(exc) from exc
+        raise
+    log.info("export database tables=%d sheets=%d rows=%d", len(tables), sheets, rows_done)
+    return DatabaseExportResult(str(target), len(tables), rows_done, sheets)

@@ -55,6 +55,12 @@ def run(out_path: str) -> int:
     check("cryptography", crypto)
     check("webview", lambda: __import__("webview").__name__)
 
+    def backup_modules():
+        from ..transfer import sqldump, sqlrestore  # noqa: F401  (bundled into the frozen app?)
+        from .. import backup_paths
+        return backup_paths.ROOT_NAME
+    check("backup_modules", backup_modules)
+
     port = os.environ.get("LAWH_SELFTEST_PORT")
     if port:
         def db_round_trip():
@@ -70,9 +76,23 @@ def run(out_path: str) -> int:
                 out = Path(tempfile.mkdtemp()) / "t.xlsx"
                 export_table(s, describe_table(s, "lawh_selftest", "t"), out)
                 p = preview(out)
+                # backup -> restore into a new database -> same row back
+                from ..transfer.sqldump import dump_database
+                from ..transfer.sqlrestore import restore_file
+                sql = out.with_suffix(".sql")
+                with s.clone() as c:
+                    dump_database(c, "lawh_selftest", sql)
+                with s.clone() as c:
+                    restored = restore_file(c, sql, "lawh_selftest_restored")
                 with s.cursor() as cur:
+                    cur.execute("SELECT name FROM lawh_selftest_restored.t WHERE id = 1")
+                    back = cur.fetchone()[0]
+                    cur.execute("DROP DATABASE lawh_selftest_restored")
                     cur.execute("DROP DATABASE lawh_selftest")
-                return {"databases": len(list_databases(s, include_system=True)), "exported": p.sample}
+                if back != p.sample[0][1]:
+                    raise AssertionError(f"restored value differs: {back!r}")
+                return {"databases": len(list_databases(s, include_system=True)), "exported": p.sample,
+                        "restored_rows": restored.rows}
         check("db_round_trip", db_round_trip)
 
     report["ok"] = all(c["ok"] for c in checks.values())
