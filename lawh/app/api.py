@@ -12,23 +12,27 @@ import functools
 import json
 import logging
 import os
+import shutil
 import subprocess
 import threading
 from pathlib import Path
 from typing import Any, Callable
 
 from .. import __version__
+from .. import backup_paths
 from ..db import ConnectionConfig, Session
 from ..db.browse import PageRequest, fetch_page
 from ..db.edit import ChangeSet, RowUpdate, apply_changes
-from ..db.schema import TableInfo, describe_table, list_databases, list_tables
+from ..db.schema import TableInfo, count_rows, database_info, describe_table, list_databases, list_tables
 from ..db.sql_runner import run_sql
 from ..errors import LawhError, translate
 from ..paths import logs_dir
 from ..profiles import Profile, ProfileStore
 from ..transfer.excel_reader import KIND_LABELS as FILE_KIND_LABELS
 from ..transfer.excel_reader import FilePreview, preview
-from ..transfer.exporter import export_table
+from ..transfer.exporter import export_database, export_table
+from ..transfer.sqldump import Cancelled, dump_database
+from ..transfer.sqlrestore import inspect_file, restore_file, suggest_name
 from ..transfer.importer import ImportPlan, run_import, suggest_mapping, suggest_table_name
 from .serialize import key_from_json, kind_label, to_json, value_from_ui
 
@@ -62,6 +66,12 @@ class Api:
         self._window = None
         self._unsaved = 0
         self._transfer_lock = threading.Lock()
+        self._cancel = threading.Event()
+        self._job: str | None = None  # "backup" | "restore" | "export" | "all" | "auto" while one runs
+        self._label = ""
+        self._profile_id: str | None = None  # automatic backups need a saved connection
+        self._closing_ok = False  # set once the close-time backup is done or skipped
+        self._skip_close = False
 
     def _attach(self, window) -> None:
         self._window = window
@@ -154,6 +164,7 @@ class Api:
         if self._session is not None:
             self._session.close()
         self._session, self._tables = session, {}
+        self._label = (form.get("name") or "").strip() or f"{cfg.user}@{cfg.host}"
         profile_id = None
         if form.get("remember"):
             p = profile or Profile(name="")
@@ -163,10 +174,17 @@ class Api:
             profile_id = p.id
         elif profile is not None:
             profile_id = profile.id
-        return {"databases": list_databases(session), "encrypted": session.is_encrypted(),
+        self._profile_id = profile_id
+        dbs = list_databases(session)
+        # a close-time automatic backup was skipped or failed last time: run it now (the UI starts it)
+        pending = backup_paths.is_pending(profile_id)
+        auto_pending = pending and bool(backup_paths.due_databases(self._label, profile_id, dbs))
+        if pending and not auto_pending:
+            backup_paths.set_pending(profile_id, False)  # a backup was made meanwhile
+        return {"databases": dbs, "encrypted": session.is_encrypted(),
                 "server": _server_version(session), "profile_id": profile_id,
                 "label": (form.get("name") or "").strip() or f"{cfg.user}@{cfg.host}",
-                "last_database": profile.last_database if profile else None}
+                "last_database": profile.last_database if profile else None, "auto_pending": auto_pending}
 
     @endpoint
     def disconnect(self) -> None:
@@ -357,6 +375,270 @@ class Api:
         finally:
             self._transfer_lock.release()
         return {"path": r.path, "rows": r.rows}
+
+    # ------------------------------------------------------------------ database menu (backup, restore, ...)
+    def _run_job(self, kind: str, fn: Callable[[Session], Any]) -> Any:
+        """One long job at a time, on its own connection so browsing stays responsive; cancellable."""
+        if not self._transfer_lock.acquire(blocking=False):
+            raise LawhError("توجد عملية أخرى جارية (نسخ أو استرجاع أو استيراد أو تصدير). انتظر حتى تنتهي.")
+        self._cancel.clear()
+        if kind == "auto" and self._skip_close:  # «skip» was pressed before this backup even started
+            self._cancel.set()
+        self._job = kind
+        try:
+            with self._s().clone() as s:
+                return fn(s)
+        finally:
+            self._job = None
+            self._transfer_lock.release()
+
+    def job_running(self) -> str | None:
+        return self._job
+
+    def cancel_running_job(self) -> None:
+        self._cancel.set()
+
+    @endpoint
+    def cancel_job(self) -> None:
+        self._cancel.set()
+
+    @endpoint
+    def backup_target(self, db: str) -> dict:
+        path = backup_paths.new_backup_path(self._label, db)
+        return {"path": str(path), "folder": str(path.parent)}
+
+    @endpoint
+    def pick_backup_save(self, db: str) -> str | None:
+        import webview
+        default = backup_paths.new_backup_path(self._label, db)
+        folder = default.parent if default.parent.exists() else backup_paths.backup_root()
+        path = self._window.create_file_dialog(webview.FileDialog.SAVE, directory=str(folder if folder.exists() else ""),
+                                               save_filename=default.name, file_types=("ملف SQL (*.sql)",))
+        if not path:
+            return None
+        path = path if isinstance(path, str) else path[0]
+        return path if path.lower().endswith(".sql") else path + ".sql"
+
+    @endpoint
+    def backup_run(self, req: dict) -> dict:
+        db, path = req["db"], req["path"]
+
+        def progress(phase, name, i, n, rows):
+            self._emit("job", {"kind": "backup", "phase": phase, "name": name, "index": i, "count": n, "rows": rows})
+
+        r = self._run_job("backup", lambda s: dump_database(s, db, path, on_progress=progress, cancel=self._cancel))
+        return {"path": r.path, "folder": str(Path(r.path).parent), "size": r.size, "tables": r.tables,
+                "rows": r.rows, "views": r.views, "triggers": r.triggers, "routines": r.routines,
+                "events": r.events, "skipped": r.skipped, "hidden": r.hidden}
+
+    @endpoint
+    def pick_backup_open(self, db: str | None = None) -> str | None:
+        import webview
+        folder = backup_paths.db_folder(self._label, db) if db else backup_paths.backup_root()
+        if not folder.exists():
+            folder = backup_paths.backup_root()
+        paths = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(folder if folder.exists() else ""),
+                                                file_types=("ملفات SQL (*.sql)", "كل الملفات (*.*)"))
+        return paths[0] if paths else None
+
+    @endpoint
+    def restore_inspect(self, path: str, db: str | None = None) -> dict:
+        info = inspect_file(path)
+        base = info.database or db or Path(path).stem
+        return {"path": info.path, "file_name": Path(path).name, "size": info.size, "source": info.source,
+                "complete": info.complete, "database": info.database, "created": info.created,
+                "multi": info.multi, "suggested": suggest_name(self._s(), base)}
+
+    @endpoint
+    def restore_run(self, req: dict) -> dict:
+        def progress(done, total, table):
+            self._emit("job", {"kind": "restore", "done": done, "total": total, "name": table})
+
+        r = self._run_job("restore", lambda s: restore_file(s, req["path"], req["name"], on_progress=progress,
+                                                            cancel=self._cancel))
+        return {"database": r.database, "tables": r.tables, "rows": r.rows, "warnings": r.warnings,
+                "skipped": r.skipped}
+
+    @endpoint
+    def export_db_run(self, req: dict) -> dict:
+        db = req["db"]
+
+        def progress(name, i, n, rows):
+            self._emit("job", {"kind": "export", "name": name, "index": i, "count": n, "rows": rows})
+
+        r = self._run_job("export", lambda s: export_database(s, db, req["path"], on_progress=progress,
+                                                               cancel=self._cancel))
+        return {"path": r.path, "tables": r.tables, "rows": r.rows, "sheets": r.sheets}
+
+    @endpoint
+    def db_info(self, db: str) -> dict:
+        return database_info(self._s(), db)
+
+    @endpoint
+    def count_rows(self, db: str, table: str) -> int:
+        return count_rows(self._s(), db, table)
+
+    # ------------------------------------------------------------------ backup all, history, settings, automatic
+    @endpoint
+    def backup_all_target(self) -> dict:
+        return {"folder": str(backup_paths.new_all_folder(self._label)), "databases": list_databases(self._s())}
+
+    @endpoint
+    def backup_all_run(self, req: dict) -> dict:
+        dbs = [d for d in req.get("dbs") or [] if isinstance(d, str)]
+        if not dbs:
+            raise LawhError("اختر قاعدة بيانات واحدة على الأقل.")
+        folder = backup_paths.new_all_folder(self._label)
+
+        def work(s: Session) -> dict:
+            items, failed = [], []
+            try:
+                for n, db in enumerate(dbs, 1):
+                    def progress(phase, name, i, count, rows, db=db, n=n):
+                        self._emit("job", {"kind": "all", "db": db, "db_index": n, "db_count": len(dbs),
+                                           "phase": phase, "name": name, "index": i, "count": count, "rows": rows})
+                    progress("start", "", 0, 0, 0)
+                    try:
+                        r = dump_database(s, db, folder / f"{backup_paths.safe_folder(db)}.sql",
+                                          on_progress=progress, cancel=self._cancel, kind="all")
+                        items.append({"db": db, "size": r.size, "tables": r.tables, "rows": r.rows,
+                                      "skipped": r.skipped, "hidden": r.hidden})
+                    except Cancelled:
+                        raise
+                    except LawhError as err:  # e.g. no access to this database: note it and go on
+                        failed.append({"db": db, "message": err.message})
+            except Cancelled:
+                shutil.rmtree(folder, ignore_errors=True)  # a cancelled set is not kept, even its finished files
+                raise LawhError("أُلغيت النسخة، ولم يُحفظ أي ملف.") from None
+            return {"folder": str(folder), "items": items, "failed": failed,
+                    "size": sum(i["size"] for i in items)}
+
+        return self._run_job("all", work)
+
+    @endpoint
+    def list_backups(self, db: str | None = None) -> dict:
+        items = backup_paths.list_backups(self._label, db or None)
+        return {"root": str(backup_paths.backup_root()),
+                "folder": str(backup_paths.connection_folder(self._label)),
+                "items": [b.to_dict() for b in items]}
+
+    @endpoint
+    def delete_backup(self, path: str) -> None:
+        p = Path(path)
+        if p.suffix.lower() != ".sql" or not backup_paths.inside_root(p):
+            raise LawhError("لا يمكن حذف هذا الملف من هنا.")
+        p.unlink(missing_ok=True)
+        try:  # an emptied «backup all» folder goes too
+            if p.parent.parent.name == backup_paths.ALL_FOLDER and not any(p.parent.iterdir()):
+                p.parent.rmdir()
+        except OSError:
+            pass
+
+    @endpoint
+    def open_backup_folder(self, path: str | None = None) -> None:
+        folder = Path(path) if path else backup_paths.backup_root()
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)  # type: ignore[attr-defined]
+
+    @endpoint
+    def backup_settings(self) -> dict:
+        root, default = backup_paths.backup_root(), backup_paths.default_root()
+        return {"folder": str(root), "default_folder": str(default), "is_default": root == default,
+                "keep": backup_paths.keep_count(), "profile_saved": bool(self._profile_id),
+                "auto": backup_paths.auto_config(self._profile_id), "databases": list_databases(self._s()),
+                "connection": self._label}
+
+    @endpoint
+    def save_backup_settings(self, req: dict) -> dict:
+        try:
+            keep = int(req.get("keep") or backup_paths.DEFAULT_KEEP)
+        except (TypeError, ValueError):
+            raise LawhError("عدد النسخ التلقائية المحفوظة يجب أن يكون رقماً.") from None
+        if not 1 <= keep <= 999:
+            raise LawhError("عدد النسخ التلقائية المحفوظة يجب أن يكون بين 1 و 999.")
+        folder = (req.get("folder") or "").strip()
+        default = str(backup_paths.default_root())
+        backup_paths.update_settings(auto_keep=keep, backup_dir=folder if folder and folder != default else None)
+        auto = req.get("auto")
+        if auto is not None:
+            if not self._profile_id:
+                raise LawhError("احفظ هذا الاتصال أولاً (علّم «تذكّر هذا الاتصال» عند الاتصال) لتفعيل النسخ التلقائية.")
+            backup_paths.set_auto_config(self._profile_id, list(auto.get("dbs") or []), auto.get("every") or "daily")
+        return self.backup_settings()["data"]
+
+    @endpoint
+    def pick_folder(self) -> str | None:
+        import webview
+        start = backup_paths.backup_root()
+        paths = self._window.create_file_dialog(webview.FileDialog.FOLDER, directory=str(start if start.exists() else ""))
+        return (paths if isinstance(paths, str) else paths[0]) if paths else None
+
+    def due_backups(self) -> list[str]:
+        """Databases whose automatic backup is due now (empty when not connected / not set up)."""
+        if self._session is None or not self._session.connected or not self._profile_id:
+            return []
+        try:
+            return backup_paths.due_databases(self._label, self._profile_id, list_databases(self._session))
+        except Exception:
+            log.warning("could not check automatic backups", exc_info=True)
+            return []
+
+    @endpoint
+    def auto_due(self) -> list[str]:
+        return self.due_backups()
+
+    @endpoint
+    def auto_backup_run(self) -> dict:
+        """Back up every due database (kind "auto"), then keep only the newest N automatic copies of each.
+        A cancelled or failed run is remembered and retried right after the next connect."""
+        due = self.due_backups()
+        if not due:
+            backup_paths.set_pending(self._profile_id, False)
+            return {"done": [], "failed": [], "cancelled": False}
+
+        def work(s: Session) -> dict:
+            done, failed = [], []
+            for n, db in enumerate(due, 1):
+                def progress(phase, name, i, count, rows, db=db, n=n):
+                    self._emit("job", {"kind": "auto", "db": db, "db_index": n, "db_count": len(due),
+                                       "phase": phase, "name": name, "index": i, "count": count, "rows": rows})
+                progress("start", "", 0, 0, 0)
+                try:
+                    r = dump_database(s, db, backup_paths.new_backup_path(self._label, db),
+                                      on_progress=progress, cancel=self._cancel, kind="auto")
+                    backup_paths.prune_auto(self._label, db)
+                    done.append({"db": db, "path": r.path, "size": r.size})
+                except Cancelled:
+                    return {"done": done, "failed": failed, "cancelled": True}
+                except LawhError as err:
+                    failed.append({"db": db, "message": err.message})
+            return {"done": done, "failed": failed, "cancelled": False}
+
+        try:
+            r = self._run_job("auto", work)
+        except LawhError:
+            backup_paths.set_pending(self._profile_id, True)
+            raise
+        backup_paths.set_pending(self._profile_id, bool(r["cancelled"] or r["failed"]))
+        log.info("auto backup done=%d failed=%d cancelled=%s", len(r["done"]), len(r["failed"]), r["cancelled"])
+        return r
+
+    @endpoint
+    def skip_auto_backup(self) -> None:
+        backup_paths.set_pending(self._profile_id, True)
+
+    @endpoint
+    def skip_close_backup(self) -> None:
+        """«Skip this time and close»: stop the close-time backup now or before it starts."""
+        self._skip_close = True
+        self._cancel.set()
+
+    @endpoint
+    def finish_close(self) -> None:
+        """Called by the close-time backup dialog when it is done or skipped: close the window for real."""
+        self._closing_ok = True
+        if self._window is not None:
+            threading.Thread(target=self._window.destroy, daemon=True).start()
 
 
 def _server_version(s: Session) -> str:

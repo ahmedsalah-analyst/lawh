@@ -6,6 +6,8 @@ import ctypes
 import logging
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import webview
@@ -28,6 +30,19 @@ def _confirm_discard() -> bool:
     return ctypes.windll.user32.MessageBoxW(None, text, "لوح", flags) == IDYES
 
 
+_JOB_TEXT = {
+    "backup": "يعمل البرنامج الآن على نسخة احتياطية. إذا أغلقته ستتوقف النسخة ولن يُحفظ ملفها.",
+    "restore": "يعمل البرنامج الآن على استرجاع نسخة. إذا أغلقته سيتوقف الاسترجاع وتُحذف القاعدة الجديدة الناقصة.",
+    "export": "يعمل البرنامج الآن على تصدير إلى Excel. إذا أغلقته سيتوقف التصدير ولن يُحفظ الملف.",
+}
+
+
+def _confirm_stop_job(kind: str) -> bool:
+    flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_RIGHT | MB_RTLREADING | MB_TOPMOST
+    text = _JOB_TEXT.get(kind, "توجد عملية جارية.") + "\n\nهل تريد الإغلاق رغم ذلك؟"
+    return ctypes.windll.user32.MessageBoxW(None, text, "لوح", flags) == IDYES
+
+
 def main() -> None:
     if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
         from .selftest import run
@@ -45,9 +60,35 @@ def main() -> None:
     )
     api._attach(window)
 
+    close_asked = {"backup": False}
+
     def on_closing():
+        if api._closing_ok:  # the close-time backup finished or was skipped
+            return True
         if api._has_unsaved() and not _confirm_discard():
             return False
+        job = api.job_running()
+        if job:
+            if not _confirm_stop_job(job):
+                return False
+            api.cancel_running_job()  # the job cleans up after itself (partial file / new database removed)
+            for _ in range(100):
+                if not api.job_running():
+                    break
+                time.sleep(0.1)
+            if api.due_backups():
+                api.skip_auto_backup()  # retried right after the next connect
+            return True
+        if not close_asked["backup"]:
+            due = api.due_backups()
+            if due:
+                # keep the window open and let the page show «backing up before closing…»;
+                # it calls finish_close() when done or skipped. (A second click on X closes at once.)
+                close_asked["backup"] = True
+                threading.Thread(target=api._emit, args=("close_backup", {"dbs": due}), daemon=True).start()
+                return False
+        elif api.due_backups():
+            api.skip_auto_backup()
         return True
 
     window.events.closing += on_closing

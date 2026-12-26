@@ -28,6 +28,15 @@
     table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M15 10v10"/>',
     view: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
     chev: '<path d="M15 6l-6 6 6 6"/>',
+    dots: '<circle cx="12" cy="5" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="19" r="1.6" fill="currentColor"/>',
+    archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9"/><path d="M10 13h4"/>',
+    restore: '<path d="M3 12a9 9 0 1 0 2.6-6.4"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+    copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    check: '<path d="M4 12l5 5L20 6"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   };
   const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
   function decorateIcons(root = document) {
@@ -218,6 +227,7 @@
       const d = $(`#tree details[data-db="${CSS.escape(r.last_database)}"]`);
       if (d) d.open = true;
     }
+    if (r.auto_pending) runAutoInBackground();  // the close-time automatic backup was skipped last time
   }
 
   async function disconnect() {
@@ -241,7 +251,7 @@
     }
     tree.innerHTML = S.dbs.map((db) => `
       <details class="db" data-db="${esc(db)}">
-        <summary>${icon("chev").replace('class="i"', 'class="i chev"')}${icon("db")}<span>${esc(db)}</span></summary>
+        <summary>${icon("chev").replace('class="i"', 'class="i chev"')}${icon("db")}<span>${esc(db)}</span><button type="button" class="db-more" data-db="${esc(db)}" aria-haspopup="menu" aria-expanded="false" title="خيارات القاعدة" aria-label="خيارات قاعدة ${esc(db)}">${icon("dots")}</button></summary>
         <div class="tables"><p class="note">جارٍ التحميل…</p></div>
       </details>`).join("");
     $$("#tree details.db").forEach((d) => d.addEventListener("toggle", () => {
@@ -305,6 +315,7 @@
     $("#empty-view").hidden = name !== "empty";
     $("#table-view").hidden = name !== "table";
     $("#sql-view").hidden = name !== "sql";
+    $("#backups-view").hidden = name !== "backups";
   }
 
   // ------------------------------------------------------------------ pending changes
@@ -642,15 +653,16 @@
   }
 
   // ------------------------------------------------------------------ import
-  async function startImport() {
+  async function startImport(intoDb = null) {
+    S.importDb = typeof intoDb === "string" ? intoDb : null;  // from a database's ⋮ menu
     const path = await guarded(() => call("pick_open_file"));
     if (!path) return;
     await previewImport(path, null);
   }
 
   async function previewImport(path, sheet) {
-    const t = S.table;
-    const db = t ? t.database : ($("#tree details.db[open]") || {}).dataset?.db || S.dbs[0];
+    const t = S.importDb && (!S.table || S.table.database !== S.importDb) ? null : S.table;
+    const db = S.importDb || (t ? t.database : ($("#tree details.db[open]") || {}).dataset?.db || S.dbs[0]);
     if (!db) { showError({ info: { message: "افتح قاعدة بيانات أولاً لاختيار مكان الاستيراد." } }); return; }
     const p = await guarded(() => call("import_preview", path, sheet, db, t ? t.table : null), "جارٍ قراءة الملف…");
     if (!p) return;
@@ -739,6 +751,7 @@
   }
   handlers.progress = ({ done, total }) => {
     const sel = $("#dlg-import").open ? "#imp-progress" : "#exp-progress";
+    if (!$(sel).closest("dialog").open) return;
     showProgress(sel, done, total);
   };
 
@@ -785,6 +798,576 @@
     }
   }
 
+  // ------------------------------------------------------------------ database ⋮ menu
+  const fmtSize = (b) => {
+    if (b < 1024) return `${fmt(b)} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let v = b / 1024, i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+  };
+  const ltr = (s) => `<bdi dir="ltr">${esc(s)}</bdi>`;
+  // a Windows path with Arabic folder names: isolate every part so digits stay in order (2026-12-25, not 2-12-2026)
+  const pathText = (p) => String(p).split("\\").map((part) => `\u2068${part}\u2069`).join("\\");
+  let menuDb = null, menuBtn = null;
+
+  function openDbMenu(db, anchor, x = null, y = null) {
+    closeDbMenu();
+    const m = $("#db-menu");
+    menuDb = db;
+    $("#db-menu-name").textContent = db;
+    m.hidden = false;
+    const w = m.offsetWidth, h = m.offsetHeight;
+    let left, top;
+    if (x !== null) { left = x - w; top = y; } else {
+      const r = anchor.getBoundingClientRect();
+      left = r.left; top = r.bottom + 4;
+      menuBtn = anchor;
+      anchor.setAttribute("aria-expanded", "true");
+    }
+    left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+    if (top + h > window.innerHeight - 8) top = Math.max(8, (x !== null ? y : anchor.getBoundingClientRect().top - 4) - h);
+    m.style.left = `${left}px`;
+    m.style.top = `${top}px`;
+    $("button", m).focus();
+  }
+
+  function closeDbMenu() {
+    $("#db-menu").hidden = true;
+    if (menuBtn) { menuBtn.setAttribute("aria-expanded", "false"); menuBtn = null; }
+  }
+
+  function dbMenuKeys(ev) {
+    const items = $$("#db-menu button");
+    const i = items.indexOf(document.activeElement);
+    if (ev.key === "Escape") { const b = menuBtn; closeDbMenu(); if (b) b.focus(); ev.preventDefault(); }
+    else if (ev.key === "ArrowDown") { items[(i + 1) % items.length].focus(); ev.preventDefault(); }
+    else if (ev.key === "ArrowUp") { items[(i - 1 + items.length) % items.length].focus(); ev.preventDefault(); }
+    else if (ev.key === "Home") { items[0].focus(); ev.preventDefault(); }
+    else if (ev.key === "End") { items[items.length - 1].focus(); ev.preventDefault(); }
+    else if (ev.key === "Tab") closeDbMenu();
+  }
+
+  async function dbMenuAction(act) {
+    const db = menuDb;
+    closeDbMenu();
+    if (!db) return;
+    if (act === "backup") return openBackup(db);
+    if (act === "restore") return openRestore(db);
+    if (act === "history") return openBackups(db);
+    if (act === "export") return exportDatabase(db);
+    if (act === "import") return startImport(db);
+    if (act === "info") return openInfo(db);
+    if (act === "sql") {
+      await openSql();
+      if (!$("#sql-view").hidden) { syncSqlDb(db); await guarded(() => call("use_database", db)); }
+      return;
+    }
+    if (act === "refresh") {
+      const d = $(`#tree details[data-db="${CSS.escape(db)}"]`);
+      if (d && !d.open) { d.open = true; return; }
+      await refreshTree(db);
+      return toast(`حُدّثت قائمة جداول «${db}»`);
+    }
+    if (act === "copy") {
+      return navigator.clipboard.writeText(db).then(() => toast(`نُسخ الاسم «${db}»`)).catch(() => toast("تعذّر النسخ"));
+    }
+  }
+
+  // one long job at a time (backup / restore / export); its dialog cannot be closed while it runs
+  const JOB = { kind: null, dialog: null };
+  function setJobBar(sel, pct, text) {
+    $(`${sel} .bar span`).style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    $(`${sel} .job-text`).textContent = text;
+  }
+  handlers.job = (p) => {
+    if (p.kind === "backup" && JOB.kind === "backup") {
+      const label = p.phase === "view" ? "العرض" : "الجدول";
+      setJobBar("#bk-running", p.count ? ((p.index - 1) / p.count) * 100 : 0,
+        `${label} ${fmt(p.index)} من ${fmt(p.count)}: ${p.name} · ${fmt(p.rows)} صف حتى الآن`);
+    } else if (p.kind === "restore" && JOB.kind === "restore") {
+      setJobBar("#rs-running", p.total ? (p.done / p.total) * 100 : 0,
+        `${fmtSize(p.done)} من ${fmtSize(p.total)}${p.name ? ` · الجدول ${p.name}` : ""}`);
+    } else if (p.kind === "all" && JOB.kind === "all") {
+      const inDb = p.count ? (p.index - 1) / p.count : 0;
+      setJobBar("#ba-running", ((p.db_index - 1 + inDb) / p.db_count) * 100,
+        `القاعدة ${fmt(p.db_index)} من ${fmt(p.db_count)}: ${p.db}${p.name ? ` · ${p.name}` : ""}`);
+    } else if (p.kind === "auto" && (JOB.kind === "auto" || JOB.kind === "close")) {
+      const inDb = p.count ? (p.index - 1) / p.count : 0;
+      const text = `القاعدة ${fmt(p.db_index)} من ${fmt(p.db_count)}: ${p.db}${p.name ? ` · ${p.name}` : ""}`;
+      if (JOB.kind === "close") setJobBar("#dlg-closing", ((p.db_index - 1 + inDb) / p.db_count) * 100, text);
+      else $("#auto-text").textContent = `نسخة تلقائية: ${p.db}`;
+    } else if (p.kind === "export" && JOB.kind === "export") {
+      setJobBar("#dlg-job", p.count ? ((p.index - 1) / p.count) * 100 : 0,
+        `الجدول ${fmt(p.index)} من ${fmt(p.count)}: ${p.name} · ${fmt(p.rows)} صف حتى الآن`);
+    }
+  };
+  function jobStart(kind, dialog) { JOB.kind = kind; JOB.dialog = dialog; }
+  function jobEnd() { JOB.kind = null; JOB.dialog = null; }
+  const isCancel = (e) => e && /أُلغي/.test(e.message || "");
+
+  // ---- backup
+  async function openBackup(db) {
+    const t = await guarded(() => call("backup_target", db));
+    if (!t) return;
+    S.bk = { db, path: t.path };
+    $("#bk-db").textContent = db;
+    $("#bk-path").textContent = pathText(t.path);
+    $("#bk-setup").hidden = false;
+    $("#bk-running").hidden = true;
+    $("#bk-done").hidden = true;
+    $("#bk-run").hidden = false;
+    $("#bk-stop").hidden = true;
+    $("#bk-open").hidden = true;
+    $("#bk-close").hidden = false;
+    $("#bk-close").textContent = "إلغاء";
+    $("#dlg-backup").showModal();
+    $("#bk-run").focus();
+  }
+
+  async function changeBackupPath() {
+    const p = await guarded(() => call("pick_backup_save", S.bk.db));
+    if (p) { S.bk.path = p; $("#bk-path").textContent = pathText(p); }
+  }
+
+  async function runBackup() {
+    const { db, path } = S.bk;
+    $("#bk-setup").hidden = true;
+    $("#bk-running").hidden = false;
+    $("#bk-run").hidden = true;
+    $("#bk-close").hidden = true;
+    $("#bk-stop").hidden = false;
+    $("#bk-stop").disabled = false;
+    $("#bk-stop").textContent = "إيقاف";
+    setJobBar("#bk-running", 0, "جارٍ التحضير…");
+    jobStart("backup", "#dlg-backup");
+    try {
+      const r = await call("backup_run", { db, path });
+      S.bk.done = r;
+      $("#bk-running").hidden = true;
+      $("#bk-done").hidden = false;
+      $("#bk-done-path").textContent = pathText(r.path);
+      const parts = [`<span>الحجم <b>${ltr(fmtSize(r.size))}</b></span>`, `<span><b>${fmt(r.tables)}</b> جدول</span>`,
+        `<span><b>${fmt(r.rows)}</b> صف</span>`];
+      if (r.views) parts.push(`<span><b>${fmt(r.views)}</b> عرض</span>`);
+      if (r.triggers) parts.push(`<span><b>${fmt(r.triggers)}</b> Trigger</span>`);
+      if (r.routines) parts.push(`<span><b>${fmt(r.routines)}</b> إجراء/دالة</span>`);
+      if (r.events) parts.push(`<span><b>${fmt(r.events)}</b> حدث مجدول</span>`);
+      $("#bk-facts").innerHTML = parts.join("");
+      const notes = [];
+      if (r.skipped.length) notes.push(`لم تُنسخ هذه العناصر لأن صلاحياتك لا تسمح بقراءتها: <ul>${r.skipped.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`);
+      if (r.hidden.length) notes.push(`قد توجد عناصر لا يعرضها MySQL لهذا المستخدم أصلاً، فلن تكون في النسخة إن وُجدت: <ul>${r.hidden.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>للنسخة الكاملة استخدم مستخدماً له صلاحيات أوسع.`);
+      $("#bk-notes").hidden = !notes.length;
+      $("#bk-notes").innerHTML = notes.join("");
+      $("#bk-open").hidden = false;
+      $("#bk-close").hidden = false;
+      $("#bk-close").textContent = "تم";
+      $("#bk-open").focus();
+      if (!$("#backups-view").hidden) renderBackups();
+    } catch (e) {
+      $("#dlg-backup").close();
+      if (isCancel(e)) toast(e.message); else showError(e);
+    } finally {
+      jobEnd();
+      $("#bk-stop").hidden = true;
+    }
+  }
+
+  // ---- restore
+  function openRestore(db, path = null) {
+    S.rs = { db, info: null };
+    $("#rs-file").hidden = true;
+    $("#rs-running").hidden = true;
+    $("#rs-done").hidden = true;
+    $("#rs-lead").hidden = false;
+    $("#rs-run").hidden = true;
+    $("#rs-stop").hidden = true;
+    $("#rs-open-db").hidden = true;
+    $("#rs-pick").hidden = false;
+    $("#rs-pick").textContent = "اختيار ملف النسخة…";
+    $("#rs-close").hidden = false;
+    $("#rs-close").textContent = "إلغاء";
+    $("#dlg-restore").showModal();
+    $("#rs-pick").focus();
+    if (path) loadRestoreFile(path);
+  }
+
+  const SOURCE_LABEL = { lawh: "لوح", mysqldump: "mysqldump أو MySQL Workbench", phpmyadmin: "phpMyAdmin", other: "ملف SQL" };
+
+  async function pickRestoreFile() {
+    const path = await guarded(() => call("pick_backup_open", S.rs.db));
+    if (path) await loadRestoreFile(path);
+  }
+
+  async function loadRestoreFile(path) {
+    const info = await guarded(() => call("restore_inspect", path, S.rs.db), "جارٍ فحص الملف…");
+    if (!info) return;
+    S.rs.info = info;
+    $("#rs-file").hidden = false;
+    $("#rs-name").textContent = info.file_name;
+    $("#rs-size").innerHTML = ltr(fmtSize(info.size));
+    const meta = [`<span>المصدر: <b>${esc(SOURCE_LABEL[info.source] || info.source)}</b></span>`];
+    if (info.database) meta.push(`<span>من قاعدة: <b>${ltr(info.database)}</b></span>`);
+    if (info.created) meta.push(`<span>تاريخ النسخة: <b>${ltr(info.created)}</b></span>`);
+    $("#rs-meta").innerHTML = meta.join("");
+    const st = $("#rs-status"), ackLine = $("#rs-ack-line");
+    $("#rs-ack").checked = false;
+    let ack = "";
+    if (info.multi) {
+      st.className = "banner danger";
+      st.textContent = "هذا الملف يحتوي على أكثر من قاعدة بيانات، ولوح يسترجع قاعدة واحدة في كل مرة. استخدم نسخة لقاعدة واحدة.";
+    } else if (info.complete === true) {
+      st.className = "banner ok";
+      st.textContent = "الملف كامل ✓";
+    } else if (info.complete === false) {
+      st.className = "banner danger";
+      st.textContent = "الملف ناقص: لم يكتمل وقت إنشائه أو قُطع بعد ذلك، فقد تنقصه جداول أو بيانات.";
+      ack = "أفهم أن الملف ناقص، وأريد استرجاع ما فيه";
+    } else {
+      st.className = "banner warn";
+      st.textContent = "هذا الملف من برنامج لا يضع علامة اكتمال، فلا يمكن التأكد أنه كامل.";
+      ack = "أفهم ذلك، وأريد المتابعة";
+    }
+    ackLine.hidden = !ack;
+    $("#rs-ack-text").textContent = ack;
+    $("#rs-new").value = info.suggested;
+    $("#rs-pick").textContent = "اختيار ملف آخر…";
+    $("#rs-run").hidden = !!info.multi;
+    updateRestoreRun();
+    $("#rs-new").focus();
+  }
+
+  function updateRestoreRun() {
+    const i = S.rs && S.rs.info;
+    $("#rs-run").disabled = !i || i.multi || !$("#rs-new").value.trim() || (!$("#rs-ack-line").hidden && !$("#rs-ack").checked);
+  }
+
+  async function runRestore() {
+    const { info } = S.rs;
+    const name = $("#rs-new").value.trim();
+    $("#rs-file").hidden = true;
+    $("#rs-lead").hidden = true;
+    $("#rs-running").hidden = false;
+    $("#rs-run").hidden = true;
+    $("#rs-pick").hidden = true;
+    $("#rs-close").hidden = true;
+    $("#rs-stop").hidden = false;
+    $("#rs-stop").disabled = false;
+    $("#rs-stop").textContent = "إيقاف";
+    setJobBar("#rs-running", 0, "جارٍ إنشاء القاعدة الجديدة…");
+    jobStart("restore", "#dlg-restore");
+    try {
+      const r = await call("restore_run", { path: info.path, name });
+      S.rs.done = r;
+      $("#rs-running").hidden = true;
+      $("#rs-done").hidden = false;
+      $("#rs-facts").innerHTML = `<span>القاعدة الجديدة <b>${ltr(r.database)}</b></span><span><b>${fmt(r.tables)}</b> جدول</span><span><b>${fmt(r.rows)}</b> صف</span>`;
+      const notes = [];
+      const sk = r.skipped || {};
+      if (sk.use || sk.database) notes.push("تُخطّيت أوامر في الملف تخص قاعدة البيانات الأصلية (مثل USE)، حتى لا تُمسّ.");
+      if (r.warnings) notes.push(`أعطى الخادم ${fmt(r.warnings)} تحذيراً أثناء الاسترجاع، مثل قيمة قُصّت لتناسب عمودها. راجع البيانات المهمة.`);
+      $("#rs-notes").hidden = !notes.length;
+      $("#rs-notes").innerHTML = notes.map(esc).join("<br>");
+      $("#rs-open-db").hidden = false;
+      $("#rs-close").hidden = false;
+      $("#rs-close").textContent = "تم";
+      await refreshTree();
+      $("#rs-open-db").focus();
+    } catch (e) {
+      if (isCancel(e)) { $("#dlg-restore").close(); toast(e.message); }
+      else {
+        // back to the form so the user can fix the name (e.g. it exists) and try again
+        $("#rs-running").hidden = true;
+        $("#rs-file").hidden = false;
+        $("#rs-lead").hidden = false;
+        $("#rs-run").hidden = false;
+        $("#rs-pick").hidden = false;
+        $("#rs-close").hidden = false;
+        showError(e);
+      }
+    } finally {
+      jobEnd();
+      $("#rs-stop").hidden = true;
+    }
+  }
+
+  function openRestoredDb() {
+    const name = S.rs && S.rs.done && S.rs.done.database;
+    $("#dlg-restore").close();
+    const d = name && $(`#tree details[data-db="${CSS.escape(name)}"]`);
+    if (d) { d.open = true; d.scrollIntoView({ block: "nearest" }); $("summary", d).focus(); }
+  }
+
+  // ---- export every table
+  async function exportDatabase(db) {
+    const path = await guarded(() => call("pick_save_file", `${db}.xlsx`, "xlsx"));
+    if (!path) return;
+    $("#job-title").textContent = `تصدير «${db}» إلى Excel`;
+    setJobBar("#dlg-job", 0, "جارٍ التحضير…");
+    $("#job-stop").disabled = false;
+    $("#job-stop").textContent = "إيقاف";
+    $("#dlg-job").showModal();
+    jobStart("export", "#dlg-job");
+    try {
+      const r = await call("export_db_run", { db, path });
+      $("#dlg-job").close();
+      toast(`صُدّر ${fmt(r.tables)} جدول (${fmt(r.rows)} صف) في ${fmt(r.sheets)} ورقة`, "ok",
+        { label: "إظهار الملف", run: () => call("show_in_folder", r.path).catch(showError) });
+    } catch (e) {
+      $("#dlg-job").close();
+      if (isCancel(e)) toast(e.message); else showError(e);
+    } finally {
+      jobEnd();
+    }
+  }
+
+  // ---- info
+  async function openInfo(db) {
+    const info = await guarded(() => call("db_info", db), "جارٍ قراءة المعلومات…");
+    if (!info) return;
+    S.info = { db, info, counting: false };
+    $("#info-db").textContent = db;
+    $("#info-stats").innerHTML = [
+      `<div class="stat"><b>${fmt(info.table_count)}</b>جدول</div>`,
+      `<div class="stat"><b>${fmt(info.view_count)}</b>عرض (View)</div>`,
+      `<div class="stat"><b>${ltr(fmtSize(info.size))}</b>الحجم على الخادم</div>`,
+      `<div class="stat"><b>${ltr(info.charset)}</b>${ltr(info.collation)}</div>`,
+    ].join("");
+    $("#info-rows").innerHTML = info.tables.length ? info.tables.map((t, i) => `
+      <tr><td><b>${esc(t.name)}</b></td><td>${t.is_view ? "عرض (View)" : "جدول"}</td>
+        <td class="num" id="info-n-${i}">${t.is_view ? "—" : `${fmt(t.rows)} <span class="approx">تقريباً</span>`}</td>
+        <td class="num">${t.is_view ? "—" : fmtSize(t.size)}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="muted">لا توجد جداول.</td></tr>`;
+    $("#info-count").disabled = !info.table_count;
+    $("#dlg-info").showModal();
+  }
+
+  async function countExact() {
+    const st = S.info;
+    if (!st || st.counting) return;
+    st.counting = true;
+    $("#info-count").disabled = true;
+    try {
+      for (const [i, t] of st.info.tables.entries()) {
+        if (t.is_view) continue;
+        if (!$("#dlg-info").open || S.info !== st) return;  // closed: stop counting
+        const cell = $(`#info-n-${i}`);
+        cell.innerHTML = '<span class="approx">جارٍ العدّ…</span>';
+        try {
+          cell.textContent = fmt(await call("count_rows", st.db, t.name));
+        } catch (e) {
+          cell.innerHTML = '<span class="approx">تعذّر العدّ</span>';
+        }
+      }
+      $("#info-hint").textContent = "الأعداد الآن دقيقة.";
+    } finally {
+      st.counting = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ backups view (history), backup all, settings
+  const KIND_LABEL = { manual: "يدوية", auto: "تلقائية", all: "ضمن «كل القواعد»", other: "من برنامج آخر" };
+
+  async function openBackups(db = "") {
+    if (!(await confirmLoseChanges())) return;
+    destroyGrid();
+    S.table = null;
+    markActiveTable();
+    showView("backups");
+    const sel = $("#bv-db");
+    sel.innerHTML = `<option value="">كل القواعد</option>` + S.dbs.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+    sel.value = db && S.dbs.includes(db) ? db : "";
+    await renderBackups();
+  }
+
+  async function renderBackups() {
+    const db = $("#bv-db").value;
+    const [list, set] = await Promise.all([guarded(() => call("list_backups", db || null)), guarded(() => call("backup_settings"))]);
+    if (!list || !set) return;
+    $("#bv-conn").textContent = set.connection;
+    const auto = $("#bv-auto");
+    if (!set.profile_saved) auto.textContent = "النسخ التلقائية غير متاحة لهذا الاتصال لأنه غير محفوظ.";
+    else if (!set.auto.dbs.length) auto.textContent = "النسخ التلقائية غير مفعّلة. فعّلها من «الإعدادات».";
+    else auto.textContent = `النسخ التلقائية: ${set.auto.every === "weekly" ? "كل أسبوع" : "كل يوم"} لـ ${set.auto.dbs.join("، ")} · يُحتفظ بآخر ${fmt(set.keep)} لكل قاعدة.`;
+    $("#bv-rows").innerHTML = list.items.length ? list.items.map((b, i) => {
+      const status = b.complete === true ? '<span class="badge">كامل</span>'
+        : b.complete === false ? '<span class="badge danger">ناقص</span>' : '<span class="badge muted">غير معروف</span>';
+      return `<tr>
+        <td><b>${esc(b.database)}</b></td>
+        <td class="num">${esc(b.created)}</td>
+        <td>${esc(KIND_LABEL[b.kind] || b.kind)}</td>
+        <td class="num">${fmtSize(b.size)}</td>
+        <td>${status}</td>
+        <td class="acts">
+          <button type="button" class="link" data-bv="restore" data-i="${i}">استرجاع</button>
+          <button type="button" class="link" data-bv="show" data-i="${i}">إظهار</button>
+          <button type="button" class="link danger" data-bv="delete" data-i="${i}">حذف</button>
+        </td></tr>`;
+    }).join("") : `<tr><td colspan="6" class="muted">${db ? `لا توجد نسخ لـ «${esc(db)}» بعد.` : "لا توجد نسخ احتياطية لهذا الاتصال بعد."}</td></tr>`;
+    S.bv = list.items;
+    $("#bv-hint").innerHTML = `يعرض السجل النسخ الموجودة في ${ltr(pathText(list.folder))}. النسخ التي حفظتها في مكان آخر بنفسك لا تظهر هنا.`;
+  }
+
+  async function backupRowAction(act, i) {
+    const b = S.bv && S.bv[i];
+    if (!b) return;
+    if (act === "show") return call("show_in_folder", b.path).catch(showError);
+    if (act === "restore") return openRestore(b.database, b.path);
+    if (act === "delete") {
+      const ok = await confirmDialog({ title: "حذف النسخة الاحتياطية",
+        html: `<p>سيُحذف ملف النسخة ${ltr(b.name)} نهائياً من الجهاز. لن تتأثر قاعدة البيانات نفسها.</p>`, ok: "حذف", danger: true });
+      if (!ok) return;
+      await guarded(() => call("delete_backup", b.path));
+      toast("حُذفت النسخة");
+      renderBackups();
+    }
+  }
+
+  // ---- backup all databases
+  async function openBackupAll() {
+    const t = await guarded(() => call("backup_all_target"));
+    if (!t) return;
+    S.ba = { done: null };
+    $("#ba-dbs").innerHTML = t.databases.map((d) =>
+      `<label class="check"><input type="checkbox" value="${esc(d)}" checked> <span>${esc(d)}</span></label>`).join("")
+      || '<p class="muted">لا توجد قواعد بيانات.</p>';
+    $("#ba-check-all").checked = true;
+    $("#ba-folder").textContent = pathText(t.folder);
+    $("#ba-setup").hidden = false;
+    $("#ba-running").hidden = true;
+    $("#ba-done").hidden = true;
+    $("#ba-run").hidden = false;
+    $("#ba-run").disabled = !t.databases.length;
+    $("#ba-stop").hidden = true;
+    $("#ba-open").hidden = true;
+    $("#ba-close").hidden = false;
+    $("#ba-close").textContent = "إلغاء";
+    $("#dlg-backup-all").showModal();
+    $("#ba-run").focus();
+  }
+
+  function baSelected() { return $$("#ba-dbs input:checked").map((x) => x.value); }
+
+  async function runBackupAll() {
+    const dbs = baSelected();
+    if (!dbs.length) return;
+    $("#ba-setup").hidden = true;
+    $("#ba-running").hidden = false;
+    $("#ba-run").hidden = true;
+    $("#ba-close").hidden = true;
+    $("#ba-stop").hidden = false;
+    $("#ba-stop").disabled = false;
+    $("#ba-stop").textContent = "إيقاف";
+    setJobBar("#ba-running", 0, "جارٍ التحضير…");
+    jobStart("all", "#dlg-backup-all");
+    try {
+      const r = await call("backup_all_run", { dbs });
+      S.ba.done = r;
+      $("#ba-running").hidden = true;
+      $("#ba-done").hidden = false;
+      $("#ba-done-title").textContent = r.failed.length ? `اكتملت النسخة لـ ${fmt(r.items.length)} من ${fmt(dbs.length)} قاعدة` : "اكتملت النسخة لكل القواعد المختارة";
+      $("#ba-done-folder").textContent = pathText(r.folder);
+      $("#ba-facts").innerHTML = `<span><b>${fmt(r.items.length)}</b> ملف</span><span>الحجم <b>${ltr(fmtSize(r.size))}</b></span>`
+        + r.items.map((i) => `<span>${ltr(i.db)}: <b>${fmt(i.rows)}</b> صف</span>`).join("");
+      $("#ba-failed").hidden = !r.failed.length;
+      $("#ba-failed").innerHTML = r.failed.length ? `تعذّر نسخ: <ul>${r.failed.map((f) => `<li>${ltr(f.db)}: ${esc(f.message)}</li>`).join("")}</ul>` : "";
+      const hidden = r.items.filter((i) => i.hidden.length || i.skipped.length);
+      $("#ba-notes").hidden = !hidden.length;
+      $("#ba-notes").innerHTML = hidden.length ? `بعض العناصر قد لا تكون في النسخة بسبب صلاحيات هذا المستخدم: ${hidden.map((i) => ltr(i.db)).join("، ")}.` : "";
+      $("#ba-open").hidden = !r.items.length;
+      $("#ba-close").hidden = false;
+      $("#ba-close").textContent = "تم";
+      if (!$("#backups-view").hidden) renderBackups();
+    } catch (e) {
+      $("#dlg-backup-all").close();
+      if (isCancel(e)) toast(e.message); else showError(e);
+    } finally {
+      jobEnd();
+      $("#ba-stop").hidden = true;
+    }
+  }
+
+  // ---- settings
+  async function openBackupSettings() {
+    const s = await guarded(() => call("backup_settings"));
+    if (!s) return;
+    S.set = { folder: s.folder, def: s.default_folder };
+    $("#set-folder").textContent = pathText(s.folder);
+    $("#set-folder-default").disabled = s.is_default;
+    $("#set-conn").textContent = `(${s.connection})`;
+    $("#set-auto-off").hidden = s.profile_saved;
+    $("#set-dbs").innerHTML = s.databases.map((d) =>
+      `<label class="check"><input type="checkbox" value="${esc(d)}"${s.auto.dbs.includes(d) ? " checked" : ""}${s.profile_saved ? "" : " disabled"}> <span>${esc(d)}</span></label>`).join("");
+    $$("input[name=set-every]").forEach((r) => { r.checked = r.value === s.auto.every; r.disabled = !s.profile_saved; });
+    $("#set-keep").value = s.keep;
+    $("#dlg-backup-settings").showModal();
+  }
+
+  async function pickBackupFolder() {
+    const f = await guarded(() => call("pick_folder"));
+    if (f) { S.set.folder = f; $("#set-folder").textContent = pathText(f); $("#set-folder-default").disabled = f === S.set.def; }
+  }
+
+  async function saveBackupSettings() {
+    const req = { folder: S.set.folder, keep: $("#set-keep").value };
+    if ($("#set-auto-off").hidden) {
+      req.auto = { dbs: $$("#set-dbs input:checked").map((x) => x.value), every: $("input[name=set-every]:checked").value };
+    }
+    const r = await guarded(() => call("save_backup_settings", req));
+    if (!r) return;
+    $("#dlg-backup-settings").close();
+    toast("حُفظت الإعدادات", "ok");
+    if (!$("#backups-view").hidden) renderBackups();
+  }
+
+  // ---- automatic backups: in the background after connecting (when the close-time one was skipped) ...
+  async function runAutoInBackground() {
+    $("#auto-chip").hidden = false;
+    $("#auto-text").textContent = "نسخة تلقائية…";
+    JOB.kind = "auto";
+    try {
+      const r = await call("auto_backup_run");
+      if (r.done.length) toast(`اكتملت النسخ التلقائية (${r.done.map((d) => d.db).join("، ")})`, "ok");
+      if (r.failed.length) showError({ info: { message: `تعذّرت النسخة التلقائية لـ: ${r.failed.map((f) => f.db).join("، ")}. ستُعاد المحاولة لاحقاً.`, details: r.failed.map((f) => `${f.db}: ${f.message}`).join("\n") } });
+      if (!$("#backups-view").hidden) renderBackups();
+    } catch (e) {
+      if (!isCancel(e)) toast(`تعذّرت النسخة التلقائية: ${e.message}`);
+    } finally {
+      if (JOB.kind === "auto") JOB.kind = null;
+      $("#auto-chip").hidden = true;
+    }
+  }
+
+  // ... and when the window is closed (Python keeps the window open and sends this event)
+  handlers.close_backup = async ({ dbs }) => {
+    closeDbMenu();
+    $("#cl-lead").textContent = `يعمل لوح نسخة تلقائية لـ: ${dbs.join("، ")}، ثم يُغلق.`;
+    setJobBar("#dlg-closing", 0, "جارٍ التحضير…");
+    $("#cl-failed").hidden = true;
+    $("#cl-skip").hidden = false;
+    $("#cl-skip").disabled = false;
+    $("#cl-close").hidden = true;
+    $("#dlg-closing").showModal();
+    JOB.kind = "close";
+    JOB.dialog = "#dlg-closing";
+    let r = null;
+    try {
+      r = await call("auto_backup_run");
+    } catch (e) {
+      r = { failed: [{ db: "", message: e.message }], cancelled: isCancel(e) };
+    }
+    jobEnd();
+    if (r.failed && r.failed.length && !r.cancelled) {
+      $("#cl-failed").hidden = false;
+      $("#cl-failed").textContent = `تعذّرت النسخة: ${r.failed.map((f) => (f.db ? `${f.db}: ` : "") + f.message).join(" · ")} ستُعاد المحاولة بعد الاتصال التالي.`;
+      $("#cl-skip").hidden = true;
+      $("#cl-close").hidden = false;
+      $("#cl-close").focus();
+      return;
+    }
+    call("finish_close").catch(() => {});
+  };
+
   // ------------------------------------------------------------------ wiring
   function wire() {
     decorateIcons();
@@ -819,9 +1402,76 @@
     $("#btn-disconnect").addEventListener("click", disconnect);
     $("#btn-logs").addEventListener("click", () => guarded(() => call("open_logs")));
     $("#tree").addEventListener("click", (ev) => {
+      const more = ev.target.closest(".db-more");
+      if (more) {
+        ev.preventDefault();  // do not open/close the database
+        ev.stopPropagation();
+        if (!$("#db-menu").hidden && menuBtn === more) closeDbMenu(); else openDbMenu(more.dataset.db, more);
+        return;
+      }
       const b = ev.target.closest(".tbl");
       if (b) openTable(b.dataset.db, b.dataset.table);
     });
+    $("#tree").addEventListener("contextmenu", (ev) => {
+      const sum = ev.target.closest("details.db > summary");
+      if (!sum) return;
+      ev.preventDefault();
+      openDbMenu(sum.parentElement.dataset.db, null, ev.clientX, ev.clientY);
+    });
+    $("#tree").addEventListener("keydown", (ev) => {
+      const more = ev.target.closest(".db-more");
+      if (more && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openDbMenu(more.dataset.db, more); }
+    });
+    $("#tree").addEventListener("scroll", closeDbMenu);
+    $("#db-menu").addEventListener("click", (ev) => { const b = ev.target.closest("button[data-act]"); if (b) dbMenuAction(b.dataset.act); });
+    $("#db-menu").addEventListener("keydown", dbMenuKeys);
+    document.addEventListener("mousedown", (ev) => { if (!ev.target.closest("#db-menu, .db-more")) closeDbMenu(); });
+    window.addEventListener("resize", closeDbMenu);
+    window.addEventListener("blur", closeDbMenu);
+
+    $("#bk-change").addEventListener("click", changeBackupPath);
+    $("#bk-run").addEventListener("click", runBackup);
+    $("#bk-open").addEventListener("click", () => call("show_in_folder", S.bk.done.path).catch(showError));
+    $("#rs-pick").addEventListener("click", pickRestoreFile);
+    $("#rs-run").addEventListener("click", runRestore);
+    $("#rs-new").addEventListener("input", updateRestoreRun);
+    $("#rs-ack").addEventListener("change", updateRestoreRun);
+    $("#rs-open-db").addEventListener("click", openRestoredDb);
+    $("#info-count").addEventListener("click", countExact);
+    $("#btn-backups").addEventListener("click", () => openBackups(""));
+    $("#btn-backup-all").addEventListener("click", openBackupAll);
+    $("#bv-all").addEventListener("click", openBackupAll);
+    $("#bv-db").addEventListener("change", renderBackups);
+    $("#bv-folder").addEventListener("click", () => guarded(() => call("open_backup_folder", null)));
+    $("#bv-settings").addEventListener("click", openBackupSettings);
+    $("#bv-restore-file").addEventListener("click", () => openRestore($("#bv-db").value || null));
+    $("#bv-rows").addEventListener("click", (ev) => { const b = ev.target.closest("[data-bv]"); if (b) backupRowAction(b.dataset.bv, +b.dataset.i); });
+    $("#ba-check-all").addEventListener("change", (ev) => { $$("#ba-dbs input").forEach((x) => { x.checked = ev.target.checked; }); $("#ba-run").disabled = !baSelected().length; });
+    $("#ba-dbs").addEventListener("change", () => {
+      const all = $$("#ba-dbs input"), on = baSelected().length;
+      $("#ba-check-all").checked = on === all.length;
+      $("#ba-check-all").indeterminate = on > 0 && on < all.length;
+      $("#ba-run").disabled = !on;
+    });
+    $("#ba-run").addEventListener("click", runBackupAll);
+    $("#ba-open").addEventListener("click", () => call("open_backup_folder", S.ba.done.folder).catch(showError));
+    $("#set-folder-pick").addEventListener("click", pickBackupFolder);
+    $("#set-folder-default").addEventListener("click", () => { S.set.folder = S.set.def; $("#set-folder").textContent = pathText(S.set.def); $("#set-folder-default").disabled = true; });
+    $("#set-save").addEventListener("click", saveBackupSettings);
+    $("#cl-skip").addEventListener("click", () => {
+      $("#cl-skip").disabled = true;
+      $("#cl-skip").textContent = "جارٍ الإغلاق…";
+      call("skip_close_backup").catch(() => {});  // the backup stops (or never starts), reports "cancelled", the window closes
+    });
+    $("#cl-close").addEventListener("click", () => call("finish_close").catch(() => {}));
+    ["#bk-stop", "#rs-stop", "#job-stop", "#ba-stop"].forEach((sel) => $(sel).addEventListener("click", () => {
+      $(sel).disabled = true;
+      $(sel).textContent = "جارٍ الإيقاف…";
+      call("cancel_job").catch(() => {});
+    }));
+    ["#dlg-backup", "#dlg-restore", "#dlg-job", "#dlg-backup-all", "#dlg-closing"].forEach((sel) => $(sel).addEventListener("cancel", (ev) => {
+      if (JOB.dialog === sel) ev.preventDefault();  // Esc must not hide a running job
+    }));
     $("#tree-filter").addEventListener("input", applyTreeFilter);
     $("#btn-sql").addEventListener("click", openSql);
 
@@ -831,7 +1481,7 @@
     $("#btn-del").addEventListener("click", deleteSelected);
     $("#btn-save").addEventListener("click", saveChanges);
     $("#btn-discard").addEventListener("click", discardChanges);
-    $("#btn-import").addEventListener("click", startImport);
+    $("#btn-import").addEventListener("click", () => startImport(null));
     $("#btn-export").addEventListener("click", startExport);
 
     $("#btn-run").addEventListener("click", () => runSql(false));

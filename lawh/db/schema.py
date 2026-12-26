@@ -105,3 +105,32 @@ def describe_table(session: Session, database: str, table: str) -> TableInfo:
         )
         pk = tuple(r[0] for r in cur.fetchall())
     return TableInfo(database, table, columns, pk, is_view)
+
+
+def database_info(session: Session, database: str) -> dict:
+    """Tables with approximate row counts and sizes (from information_schema, instant)."""
+    with session.cursor() as cur:
+        cur.execute("SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA "
+                    "WHERE SCHEMA_NAME = %s", (database,))
+        row = cur.fetchone()
+        if row is None:
+            raise LawhError(f"قاعدة البيانات «{database}» غير موجودة. ربما حُذفت أو تغيّر اسمها.", code=1049)
+        charset, collation = row
+        cur.execute(
+            "SELECT TABLE_NAME, TABLE_TYPE, ENGINE, TABLE_ROWS, COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0) "
+            "FROM information_schema.TABLES WHERE TABLE_SCHEMA = %s ORDER BY TABLE_NAME", (database,))
+        tables = [{"name": n, "is_view": t != "BASE TABLE", "engine": e,
+                   "rows": int(r) if r is not None and t == "BASE TABLE" else None,
+                   "size": int(s or 0)} for n, t, e, r, s in cur.fetchall()]
+    return {"database": database, "charset": charset, "collation": collation, "tables": tables,
+            "table_count": sum(1 for t in tables if not t["is_view"]),
+            "view_count": sum(1 for t in tables if t["is_view"]),
+            "size": sum(t["size"] for t in tables)}
+
+
+def count_rows(session: Session, database: str, table: str) -> int:
+    """Exact row count (may take a while on very large tables)."""
+    from ..sql_text import quote_ident
+    with session.cursor() as cur:
+        cur.execute(f"SELECT COUNT(*) FROM {quote_ident(database)}.{quote_ident(table)}")
+        return int(cur.fetchone()[0])

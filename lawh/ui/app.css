@@ -254,3 +254,63 @@ table.map .kind { color: var(--muted); font-size: 12px; }
 .toast.ok { background: var(--ok); }
 @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------- database ⋮ menu */
+.tree .db > summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree .db-more { margin-inline-start: auto; flex: none; width: 26px; height: 26px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--muted); opacity: .4; cursor: pointer; padding: 0; }
+.tree .db > summary:hover .db-more, .tree .db-more:focus-visible, .tree .db-more[aria-expanded="true"] { opacity: 1; }
+.tree .db-more:hover, .tree .db-more[aria-expanded="true"] { background: var(--line); color: var(--fg); }
+.tree .db-more svg.i { width: 18px; height: 18px; }
+.menu { position: fixed; z-index: 60; min-width: 240px; max-width: 320px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow); padding: 6px; display: grid; }
+.menu[hidden] { display: none; }
+.menu-head { font-size: 12px; font-weight: 600; color: var(--muted); padding: 4px 10px 7px; margin-bottom: 4px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 7px 10px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 13.5px; color: var(--fg); text-align: right; }
+.menu button:hover, .menu button:focus-visible { background: var(--sunken); outline: none; }
+.menu button svg.i { width: 16px; height: 16px; color: var(--muted); flex: none; }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+
+/* ---------- backup / restore / info dialogs */
+.dlg .lead { color: var(--muted); font-size: 13.5px; }
+.path-box { display: grid; gap: 4px; background: var(--sunken); border-radius: 8px; padding: 10px 12px; }
+.path-box .label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.path-box bdi { font: 12.5px/1.5 var(--mono); word-break: break-all; text-align: left; user-select: text; }
+.path-box .link { justify-self: start; font-size: 13px; }
+.job-text { font-size: 13px; color: var(--muted); min-height: 1.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.done-box { display: grid; gap: 10px; }
+.done-box .ok-title { color: var(--ok); font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 6px; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--muted); }
+.facts b { color: var(--fg); font-weight: 600; }
+.banner.ok { background: var(--ok-soft); color: var(--ok); }
+.banner.danger { background: var(--danger-soft); color: var(--danger); }
+.banner ul { margin: 4px 0 0; padding-inline-start: 18px; }
+.file-meta { display: grid; gap: 2px; font-size: 13px; color: var(--muted); }
+.file-meta b { color: var(--fg); }
+.name-field { display: grid; gap: 4px; }
+.name-field label { font-size: 13px; font-weight: 600; }
+.name-field input { direction: ltr; text-align: left; }
+.stats { display: flex; flex-wrap: wrap; gap: 8px; }
+.stat { background: var(--sunken); border-radius: 8px; padding: 8px 14px; font-size: 12.5px; color: var(--muted); }
+.stat b { display: block; font-size: 17px; color: var(--fg); }
+table.map td.num, table.map th.num { text-align: left; direction: ltr; unicode-bidi: isolate; white-space: nowrap; }
+table.map td .approx { color: var(--muted); font-size: 12px; }
+
+/* ---------- backups view and م2 dialogs */
+.side-search { display: flex; gap: 6px; align-items: center; }
+.side-search input { flex: 1; min-width: 0; }
+.side-search .icon-btn { flex: none; color: var(--accent); }
+.side-search .icon-btn:hover { background: var(--accent-soft); }
+.side-foot { display: grid; gap: 8px; }
+#backups-view .bv-list { flex: 1 1 auto; max-height: none; min-height: 0; }
+#backups-view .toolbar { flex-wrap: wrap; }
+table.map td.acts { white-space: nowrap; text-align: left; }
+table.map td.acts .link { margin-inline-start: 12px; font-size: 13px; }
+table.map td.acts .link.danger { color: var(--danger); }
+.ba-list, .set-dbs { max-height: 220px; padding: 8px 10px; display: grid; gap: 6px; align-content: start; }
+.ba-all-line { padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+#ba-dbs, .set-dbs { display: grid; gap: 6px; }
+.keep-input { width: 70px; height: 30px !important; text-align: center; }
+.dlg .actions.start { justify-content: flex-start; flex-direction: row; }
+.badge.danger { background: var(--danger-soft); color: var(--danger); }
+.badge.muted { background: var(--sunken); color: var(--muted); }
+#auto-chip { background: var(--accent-soft); color: var(--accent-hover); }
+#auto-chip { padding: 3px 10px; border-radius: 999px; }
